@@ -1,5 +1,5 @@
 #import "LGBackboardClearRenderer.h"
-#import "../Shaders/LGShaderTypes.h"
+#import "LGShaderTypes.h"
 #import <os/lock.h>
 #import <dispatch/dispatch.h>
 #include <math.h>

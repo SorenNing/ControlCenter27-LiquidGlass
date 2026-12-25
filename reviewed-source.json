@@ -68,7 +68,7 @@
     "LiquidGlassBackboard/CC27LGBackboardRouteTable.h": "c0f525f5e9c8a974c9ec1c1249b85771ce659a3d617ed25f52a85e3e549a0b21",
     "LiquidGlassBackboard/GFBackboardResolver.h": "ce603f6a86c75e9efda245367d77dee6fcfbd20b0337b16d1f7fcc127c81c6c6",
     "LiquidGlassBackboard/LGBackboardClearRenderer.h": "3940b4e0caa41b1b65c3916d6d724e39c187f20636884deab7454c5e446eed2f",
-    "LiquidGlassBackboard/LGBackboardClearRenderer.mm": "84217015e6c0487fd76c418040d5a6ea6025a8caf396eb639d4e4edf8fd5e83d",
+    "LiquidGlassBackboard/LGBackboardClearRenderer.mm": "70bc1e1aff4bf3a8996557870c3a666d0c341db00d273f251c3e837ff549405d",
     "LiquidGlassShaders/LGShaderTypes.h": "09f6a3d6cbac4bed59ee54db62db678c17746cc386a56fbf027c5705ee7e745e",
     "LiquidGlassShaders/LiquidGlass.metal": "9903f4e4027f7559150d47d35ff1aa7143cb21e7872c930bf8ada378a2e94cdf",
     "LiquidGlassUI/C27LGSurfaceBridge.swift": "a0977231abc4fd7d93b844b94c04957f8a79a92fa632c00dd10661a5bbc0697d",
