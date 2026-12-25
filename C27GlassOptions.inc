@@ -33,6 +33,12 @@ static BOOL C27OptionCapsuleSlider(UIView *v) {
     return w>=36 && w<=140 && h>=80 && h>w*1.4 &&
         (v.layer.cornerRadius>=w*0.35 || v.clipsToBounds || v.layer.masksToBounds);
 }
+static BOOL C27OptionHorizontalCapsule(UIView *v) {
+    if (!C27GlassFiniteRect(v.bounds) || !isfinite(v.layer.cornerRadius)) return NO;
+    CGFloat w=v.bounds.size.width,h=v.bounds.size.height;
+    return w>=100 && w<=360 && h>=32 && h<=84 && w>h*1.4 &&
+        (v.layer.cornerRadius>=h*0.38 || v.clipsToBounds || v.layer.masksToBounds);
+}
 static BOOL C27OptionInsideHearing(UIView *v) {
     for (UIView *p=v;p;p=p.superview) {
         if (C27GlassIs(p,"HACCStackView") || C27GlassIs(p,"HACCStatusView")) return YES;
@@ -58,7 +64,8 @@ static BOOL C27OptionAvailable(UIView *v,UIView *root,UIView *scope) {
 }
 static BOOL C27OptionEligible(C27OptionColorLease *lease) {
     UIView *v=lease.surface;
-    BOOL isRound=C27OptionRound(v), isCapsule=!isRound && C27OptionCapsuleSlider(v);
+    BOOL isRound=C27OptionRound(v),
+         isCapsule=!isRound && (C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v));
     if (!lease.owner || !C27OptionRootAttached(lease.root,lease.owner) ||
         !C27OptionAvailable(v,lease.root,lease.scope) || (!isRound && !isCapsule) ||
         C27OptionInsideHearing(v)) return NO;
@@ -122,9 +129,9 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
         return;
     }
     CGFloat radius=v.layer.cornerRadius;
-    if (radius<=0 && (C27OptionRound(v) || C27OptionCapsuleSlider(v)))
+    if (radius<=0 && (C27OptionRound(v) || C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v)))
         radius=MIN(v.bounds.size.width,v.bounds.size.height)*0.5;
-    C27GlassBind(v,scope,material,!material,radius,seen);
+    C27GlassBind(v,scope,material,NO,radius,seen);
     C27GlassBinding *b=objc_getAssociatedObject(v,&bindingKey);
     if (!b || ![seen containsObject:v]) { C27OptionRelease(lease); return; }
     lease.binding=b;
@@ -153,7 +160,6 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
         if (b.glass.ready && C27SliderDarkBase(v)) {
             lease.saved=v.backgroundColor; v.backgroundColor=UIColor.clearColor;
         }
-        if (v.subviews.firstObject!=b.glass) [v sendSubviewToBack:b.glass];
     }
 }
 static void C27GlassWalkOptions(UIView *root,UIView *owner,UIView *scope,NSMutableSet<UIView *> *seen,
@@ -170,11 +176,11 @@ static void C27GlassWalkOptions(UIView *root,UIView *owner,UIView *scope,NSMutab
         }
         C27OptionColorLease *lease=objc_getAssociatedObject(v,&c27OptionColorKey);
         if (C27GlassIsMaterial(v)) {
-            if (lease || C27OptionRound(v) || C27OptionCapsuleSlider(v)) {
+            if (lease || C27OptionRound(v) || C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v)) {
                 C27OptionPlate(v,owner,root,scope,YES,seen,current);
                 if ([current containsObject:v]) continue;
             }
-        } else if (C27OptionCapsuleSlider(v) && (C27SliderDarkBase(v) || (lease && lease.saved))) {
+        } else if ((C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v)) && (C27SliderDarkBase(v) || (lease && lease.saved))) {
             C27OptionPlate(v,owner,root,scope,NO,seen,current);
             if ([current containsObject:v]) continue;
         } else if ([v isKindOfClass:UIControl.class]) {

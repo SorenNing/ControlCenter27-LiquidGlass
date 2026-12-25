@@ -114,6 +114,7 @@ final class LGBackboardUIBridge {
         Self.safeSet(layer, "usesGlobalGroupNamespace", "setUsesGlobalGroupNamespace:", NSNumber(value: false))
         Self.safeSet(layer, "layerUsesCoreImageFilters", "setLayerUsesCoreImageFilters:", NSNumber(value: false))
         Self.safeSet(layer, "windowServerAware", "setWindowServerAware:", NSNumber(value: false))
+        Self.safeSet(layer, "disablesOccludedBackdropBlurs", "setDisablesOccludedBackdropBlurs:", NSNumber(value: true))
         Self.safeSet(layer, "groupNamespace", "setGroupNamespace:", Self.groupNamespace)
         Self.safeSet(layer, "groupName", "setGroupName:", groupName)
         return layer
@@ -284,15 +285,23 @@ final class LGGlassSurface: UIView {
     private static let nativeBackboardPadPt: CGFloat = 15.0 // Exact upstream recipe.ts outset(regular) = ceil(4*1.7 + 8) = 15pt
     private struct NativeGlassUnit {
         let backdropLayer: CALayer
-        let groupName: String
+        var groupName: String
         var lastFilterName: String = ""
         var lastFrame: CGRect = .zero
         var lastRadius: CGFloat = -999
         var lastRegular: Bool = true
         var lastDark: Bool = false
+        var lastEnabled: Bool = true
     }
     private var nativeUnits: [NativeGlassUnit] = []
     private(set) var isUsingNativeBackboard: Bool = false
+    var preferredBackdropGroupName: String? = nil {
+        didSet {
+            if preferredBackdropGroupName != oldValue {
+                applyPreferredBackdropGroupName()
+            }
+        }
+    }
     var nativeBackdropSuspended: Bool = false {
         didSet {
             if nativeBackdropSuspended != oldValue {
@@ -305,11 +314,33 @@ final class LGGlassSurface: UIView {
     }
     var nativePadPt: CGFloat { Self.nativeBackboardPadPt }
 
+    private func applyPreferredBackdropGroupName() {
+        let preferred = preferredBackdropGroupName
+        let bb = LGBackboardUIBridge.shared
+        for i in 0..<nativeUnits.count {
+            let target = (preferred != nil && !preferred!.isEmpty) ? preferred! : nativeUnits[i].groupName
+            if target != nativeUnits[i].groupName {
+                nativeUnits[i].groupName = target
+                if nativeUnits[i].backdropLayer.responds(to: NSSelectorFromString("setGroupName:")) {
+                    nativeUnits[i].backdropLayer.setValue(target, forKey: "groupName")
+                }
+            } else if preferred == nil {
+                let fresh = bb.allocateGroupName()
+                nativeUnits[i].groupName = fresh
+                if nativeUnits[i].backdropLayer.responds(to: NSSelectorFromString("setGroupName:")) {
+                    nativeUnits[i].backdropLayer.setValue(fresh, forKey: "groupName")
+                }
+            }
+        }
+    }
+
     private func applyNativeBackdropSuspension() {
         let enabled = !nativeBackdropSuspended
-        for u in nativeUnits {
-            if u.backdropLayer.responds(to: NSSelectorFromString("setEnabled:")) {
-                u.backdropLayer.setValue(NSNumber(value: enabled), forKey: "enabled")
+        for i in 0..<nativeUnits.count {
+            if nativeUnits[i].lastEnabled == enabled { continue }
+            nativeUnits[i].lastEnabled = enabled
+            if nativeUnits[i].backdropLayer.responds(to: NSSelectorFromString("setEnabled:")) {
+                nativeUnits[i].backdropLayer.setValue(NSNumber(value: enabled), forKey: "enabled")
             }
         }
     }
@@ -536,7 +567,9 @@ final class LGGlassSurface: UIView {
             removed.backdropLayer.removeFromSuperlayer()
         }
         while nativeUnits.count < count {
-            let gName = bridge.allocateGroupName()
+            let gName = (preferredBackdropGroupName != nil && !preferredBackdropGroupName!.isEmpty)
+                ? preferredBackdropGroupName!
+                : bridge.allocateGroupName()
             guard let backdrop = bridge.makeBackdropLayer(groupName: gName) else {
                 teardownNativeUnits()
                 return false
@@ -582,7 +615,7 @@ final class LGGlassSurface: UIView {
                 height: h
             )
             let halfShort = min(w, h) * 0.5
-            let isCap = (cornerRadiusValue < 0) || (cornerRadiusValue >= halfShort - 0.5)
+            let isCap = (cornerRadiusValue < 0) || (cornerRadiusValue >= halfShort - 1.5)
             let rad = isCap ? halfShort : min(max(0, cornerRadiusValue), halfShort)
             targetShapes.append((rect, rad, isCap))
         }
@@ -626,8 +659,12 @@ final class LGGlassSurface: UIView {
                     nativeUnits[i].lastFilterName = fName
                 }
             }
-            if unit.backdropLayer.responds(to: NSSelectorFromString("setEnabled:")) {
-                unit.backdropLayer.setValue(NSNumber(value: !nativeBackdropSuspended), forKey: "enabled")
+            let wantEnabled = !nativeBackdropSuspended
+            if unit.lastEnabled != wantEnabled {
+                nativeUnits[i].lastEnabled = wantEnabled
+                if unit.backdropLayer.responds(to: NSSelectorFromString("setEnabled:")) {
+                    unit.backdropLayer.setValue(NSNumber(value: wantEnabled), forKey: "enabled")
+                }
             }
         }
         CATransaction.commit()

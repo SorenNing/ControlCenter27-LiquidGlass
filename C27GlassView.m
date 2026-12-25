@@ -12,6 +12,7 @@
             suspended:(BOOL)suspended
           forceRender:(BOOL)forceRender;
 + (void)setSuspended:(BOOL)suspended forSurface:(UIView *)view;
++ (void)setBackdropGroupName:(nullable NSString *)groupName forSurface:(UIView *)view;
 + (NSArray<CALayer *> *)backdropLayersForSurface:(UIView *)view;
 + (CGFloat)backdropPadPtForSurface:(UIView *)view;
 + (void)pauseSurface:(UIView *)view;
@@ -136,7 +137,14 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
 }
 
 - (void)setGlassBackdropGroupName:(NSString *)glassBackdropGroupName {
+    if (_glassBackdropGroupName == glassBackdropGroupName ||
+        [_glassBackdropGroupName isEqualToString:glassBackdropGroupName]) {
+        return;
+    }
     _glassBackdropGroupName = [glassBackdropGroupName copy];
+    if (_surface) {
+        [C27LGSurfaceBridge setBackdropGroupName:_glassBackdropGroupName forSurface:_surface];
+    }
 }
 
 - (void)setGlassBackdropSuspended:(BOOL)glassBackdropSuspended {
@@ -191,8 +199,10 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
         bounds.size.width < 2.0 || bounds.size.height < 2.0) {
         return;
     }
+    CGFloat normalized = isfinite(radius) ? fmax(0.0, radius) : CGFLOAT_MAX;
     _inTransition = YES;
-    _transitionRadius = isfinite(radius) ? fmax(0.0, radius) : CGFLOAT_MAX;
+    _transitionRadius = normalized;
+    _glassCornerRadius = normalized;
     if (!CGRectEqualToRect(self.bounds, bounds)) {
         self.bounds = bounds;
     }

@@ -534,16 +534,22 @@ static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL insi
         if (!bindings) bindings=[NSHashTable weakObjectsHashTable];
         [bindings addObject:b];
         if (inside) [parent insertSubview:b.glass atIndex:0];
+        else if (!replace) [parent insertSubview:b.glass belowSubview:anchor];
         else [parent insertSubview:b.glass aboveSubview:anchor];
     } else if (b.glass.superview!=parent) {
         // Reparent the existing view, don't tear down its raster/cache/binding.
         if (inside) [parent insertSubview:b.glass atIndex:0];
+        else if (!replace) [parent insertSubview:b.glass belowSubview:anchor];
         else [parent insertSubview:b.glass aboveSubview:anchor];
     } else if (!inside) {
         NSArray *order=parent.subviews;
         NSUInteger i=[order indexOfObjectIdenticalTo:anchor];
-        if (i!=NSNotFound && (i+1>=order.count || order[i+1]!=b.glass))
+        if (!replace) {
+            if (i!=NSNotFound && (i==0 || order[i-1]!=b.glass))
+                [parent insertSubview:b.glass belowSubview:anchor];
+        } else if (i!=NSNotFound && (i+1>=order.count || order[i+1]!=b.glass)) {
             [parent insertSubview:b.glass aboveSubview:anchor];
+        }
     }
     b.shellRoot=C27GlassIvar(C27FiveLiveShell(),"_root");
     if (!C27SliderClockIsAnimating(b)) {
@@ -1180,7 +1186,8 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
             inExpanded = (b.module == exp || b.module == expContent ||
                           [a isDescendantOfView:exp] ||
                           ([expContent isKindOfClass:UIView.class] && [a isDescendantOfView:expContent]) ||
-                          ([expContainer isKindOfClass:UIView.class] && [a isDescendantOfView:expContainer]));
+                          ([expContainer isKindOfClass:UIView.class] && [a isDescendantOfView:expContainer]) ||
+                          (hasScroll && ![a isDescendantOfView:scroll]));
         }
         if (inExpanded) {
             g.glassBackdropSuspended = NO;
