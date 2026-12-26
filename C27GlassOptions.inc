@@ -8,6 +8,7 @@ static char c27OptionColorKey, c27OptionRegistryKey;
 @property(nonatomic,weak) C27GlassBinding *binding;
 @property(nonatomic,strong) UIColor *saved;
 @property(nonatomic) BOOL material;
+@property(nonatomic) BOOL expanded;
 - (void)restore;
 @end
 @implementation C27OptionColorLease
@@ -33,10 +34,35 @@ static BOOL C27OptionCapsuleSlider(UIView *v) {
     return w>=36 && w<=140 && h>=80 && h>w*1.4 &&
         (v.layer.cornerRadius>=w*0.35 || v.clipsToBounds || v.layer.masksToBounds);
 }
-static BOOL C27OptionHorizontalCapsule(UIView *v) {
-    if (!C27GlassFiniteRect(v.bounds) || !isfinite(v.layer.cornerRadius)) return NO;
+static BOOL C27ExpandedTextSize(UIView *module) {
+    NSString *name=C27FiveObject(module,sel_registerName("identifier"));
+    return [name isKindOfClass:NSString.class] &&
+        ([name localizedCaseInsensitiveContainsString:@"TextSize"] ||
+         [name localizedCaseInsensitiveContainsString:@"Text-Size"]);
+}
+// Use the already visited option subtree, not a second scan of the shell.
+static BOOL C27ExpandedOption(UIView *owner,UIView *v) {
+    if (c27CollapsingExpanded || !owner || !v) return NO;
+    id shell=C27FiveLiveShell();
+    UIView *exp=C27GlassIvar(shell,"_expandedModule");
+    if (exp && (owner==exp || owner==C27FiveObject(exp,sel_registerName("contentView")))) {
+        if (C27GlassIs(owner,"C27BrightnessView")) return YES;
+        NSString *name=C27FiveObject(exp,sel_registerName("identifier"));
+        if (C27ExpandedTextSize(exp) || ([name isKindOfClass:NSString.class] &&
+            ([name hasSuffix:@"ScreenRecordingModule"] || [name hasSuffix:@"ReplayKitModule"]))) return YES;
+    }
+    UIView *menu=C27GlassIvar(shell,"_menuContainer");
+    if (!menu || ![v isDescendantOfView:menu]) return NO;
+    NSString *cls=NSStringFromClass([C27GlassIvar(shell,"_menuController") class]);
+    return [cls localizedCaseInsensitiveContainsString:@"Recording"] ||
+           [cls localizedCaseInsensitiveContainsString:@"ReplayKit"] ||
+           [cls localizedCaseInsensitiveContainsString:@"TextSize"];
+}
+static BOOL C27ExpandedOptionShape(UIView *v) {
+    if (!C27GlassFiniteRect(v.bounds)) return NO;
     CGFloat w=v.bounds.size.width,h=v.bounds.size.height;
-    return w>=100 && w<=360 && h>=32 && h<=84 && w>h*1.4 &&
+    if (fabs(w-h)<=2 && w>=28 && w<=100 && C27GlassIs(v,"CCUIRoundButton")) return YES;
+    return w>=110 && w<=360 && h>=32 && h<=74 && w>=h*2.2 &&
         (v.layer.cornerRadius>=h*0.38 || v.clipsToBounds || v.layer.masksToBounds);
 }
 static BOOL C27OptionInsideHearing(UIView *v) {
@@ -64,8 +90,9 @@ static BOOL C27OptionAvailable(UIView *v,UIView *root,UIView *scope) {
 }
 static BOOL C27OptionEligible(C27OptionColorLease *lease) {
     UIView *v=lease.surface;
-    BOOL isRound=C27OptionRound(v),
-         isCapsule=!isRound && (C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v));
+    BOOL expanded = lease.expanded && C27ExpandedOption(lease.owner,v);
+    BOOL isRound=C27OptionRound(v), isCapsule=!isRound && C27OptionCapsuleSlider(v);
+    if (expanded && C27ExpandedOptionShape(v)) isCapsule=YES;
     if (!lease.owner || !C27OptionRootAttached(lease.root,lease.owner) ||
         !C27OptionAvailable(v,lease.root,lease.scope) || (!isRound && !isCapsule) ||
         C27OptionInsideHearing(v)) return NO;
@@ -85,7 +112,10 @@ static BOOL C27OptionEligible(C27OptionColorLease *lease) {
         }
     }
     BOOL owned=lease.saved && [v.backgroundColor isEqual:UIColor.clearColor];
-    return (C27SliderDarkBase(v) || owned) && !v.layer.mask && !v.layer.contents &&
+    BOOL clearBase=expanded && (!v.backgroundColor || CGColorGetAlpha(v.backgroundColor.CGColor)<=0.01) &&
+        (C27GlassIs(v,"CCUIRoundButton") || (isRound && [v isKindOfClass:UIControl.class]) ||
+         (C27OptionCapsuleSlider(v) && [v isKindOfClass:UIControl.class]));
+    return (C27SliderDarkBase(v) || owned || clearBase) && !v.layer.mask && !v.layer.contents &&
         !v.layer.filters.count && !v.layer.compositingFilter;
 }
 static void C27OptionRelease(C27OptionColorLease *lease) {
@@ -122,6 +152,7 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
     }
     if (!lease) { lease=[C27OptionColorLease new]; lease.surface=v; }
     lease.owner=owner; lease.root=root; lease.scope=scope; lease.material=material;
+    lease.expanded=C27ExpandedOption(owner,v);
     if (!C27OptionEligible(lease)) {
         C27OptionRelease(lease);
         // The generic walker must not immediately re-mask a selected material.
@@ -129,9 +160,9 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
         return;
     }
     CGFloat radius=v.layer.cornerRadius;
-    if (radius<=0 && (C27OptionRound(v) || C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v)))
+    if (lease.expanded || (radius<=0 && (C27OptionRound(v) || C27OptionCapsuleSlider(v))))
         radius=MIN(v.bounds.size.width,v.bounds.size.height)*0.5;
-    C27GlassBind(v,scope,material,NO,radius,seen);
+    C27GlassBind(v,scope,material,!material,radius,seen);
     C27GlassBinding *b=objc_getAssociatedObject(v,&bindingKey);
     if (!b || ![seen containsObject:v]) { C27OptionRelease(lease); return; }
     lease.binding=b;
@@ -160,6 +191,7 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
         if (b.glass.ready && C27SliderDarkBase(v)) {
             lease.saved=v.backgroundColor; v.backgroundColor=UIColor.clearColor;
         }
+        if (v.subviews.firstObject!=b.glass) [v sendSubviewToBack:b.glass];
     }
 }
 static void C27GlassWalkOptions(UIView *root,UIView *owner,UIView *scope,NSMutableSet<UIView *> *seen,
@@ -172,15 +204,24 @@ static void C27GlassWalkOptions(UIView *root,UIView *owner,UIView *scope,NSMutab
         if (!C27GlassVisibleInModule(v,scope) || [v isKindOfClass:C27GlassView.class] ||
             [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class]) continue;
         if (C27GlassSliderView(v) || C27GlassIs(v,"MRUContinuousSliderView")) {
+            // Some side rails expose a clear control and only a fill, no material.
+            if (C27GlassIs(owner,"C27BrightnessView") && v!=C27GlassIvar(owner,"_slider") &&
+                C27ExpandedOption(owner,v) && C27OptionCapsuleSlider(v)) {
+                C27SliderTrack(v,scope,seen);
+                C27SliderSelection *s=objc_getAssociatedObject(v,&c27SliderSelectionKey);
+                if (!s.binding) C27OptionPlate(v,owner,root,scope,NO,seen,current);
+                continue;
+            }
             C27SliderTrack(v,scope,seen); continue; // never walk fill/glyphs
         }
         C27OptionColorLease *lease=objc_getAssociatedObject(v,&c27OptionColorKey);
+        BOOL extraShape=C27ExpandedOptionShape(v) && C27ExpandedOption(owner,v);
         if (C27GlassIsMaterial(v)) {
-            if (lease || C27OptionRound(v) || C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v)) {
+            if (lease || extraShape || C27OptionRound(v) || C27OptionCapsuleSlider(v)) {
                 C27OptionPlate(v,owner,root,scope,YES,seen,current);
                 if ([current containsObject:v]) continue;
             }
-        } else if ((C27OptionCapsuleSlider(v) || C27OptionHorizontalCapsule(v)) && (C27SliderDarkBase(v) || (lease && lease.saved))) {
+        } else if ((C27OptionCapsuleSlider(v) || extraShape) && (C27SliderDarkBase(v) || (lease && lease.saved))) {
             C27OptionPlate(v,owner,root,scope,NO,seen,current);
             if ([current containsObject:v]) continue;
         } else if ([v isKindOfClass:UIControl.class]) {

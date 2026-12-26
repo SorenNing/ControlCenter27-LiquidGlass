@@ -33,7 +33,7 @@ final class C27LGSurfaceBridge: NSObject {
         let halfShort = min(bounds.width, bounds.height) * 0.5
         let effectiveRadius: CGFloat
         if !cornerRadius.isFinite || cornerRadius >= CGFloat.greatestFiniteMagnitude * 0.5 ||
-            (halfShort > 0 && cornerRadius >= halfShort - 1.5) {
+            (halfShort > 0 && cornerRadius >= halfShort - 0.5) {
             effectiveRadius = -1.0
         } else {
             effectiveRadius = max(0.0, cornerRadius)
@@ -58,12 +58,6 @@ final class C27LGSurfaceBridge: NSObject {
         if !suspended && surface.window != nil && !surface.bounds.isEmpty {
             surface.renderFrame(forceCapture: false)
         }
-    }
-
-    @objc(setBackdropGroupName:forSurface:)
-    static func setBackdropGroupName(_ groupName: String?, forSurface view: UIView) {
-        guard let surface = view as? LGGlassSurface else { return }
-        surface.preferredBackdropGroupName = groupName
     }
 
     @objc(backdropLayersForSurface:)

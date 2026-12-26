@@ -48,6 +48,7 @@ static Class materialClass;
 @property(nonatomic, copy) void (^restoreOwnedAppearance)(void);
 @property(nonatomic, weak) UIView *shellRoot;
 @property(nonatomic, weak) UIView *sliderOwner;
+@property(nonatomic, strong) NSNumber *compactRailRadius;
 @property(nonatomic, weak) UIView *panelHost;
 @property(nonatomic) BOOL ownsMask;
 @property(nonatomic) BOOL replace;
@@ -534,22 +535,16 @@ static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL insi
         if (!bindings) bindings=[NSHashTable weakObjectsHashTable];
         [bindings addObject:b];
         if (inside) [parent insertSubview:b.glass atIndex:0];
-        else if (!replace) [parent insertSubview:b.glass belowSubview:anchor];
         else [parent insertSubview:b.glass aboveSubview:anchor];
     } else if (b.glass.superview!=parent) {
         // Reparent the existing view, don't tear down its raster/cache/binding.
         if (inside) [parent insertSubview:b.glass atIndex:0];
-        else if (!replace) [parent insertSubview:b.glass belowSubview:anchor];
         else [parent insertSubview:b.glass aboveSubview:anchor];
     } else if (!inside) {
         NSArray *order=parent.subviews;
         NSUInteger i=[order indexOfObjectIdenticalTo:anchor];
-        if (!replace) {
-            if (i!=NSNotFound && (i==0 || order[i-1]!=b.glass))
-                [parent insertSubview:b.glass belowSubview:anchor];
-        } else if (i!=NSNotFound && (i+1>=order.count || order[i+1]!=b.glass)) {
+        if (i!=NSNotFound && (i+1>=order.count || order[i+1]!=b.glass))
             [parent insertSubview:b.glass aboveSubview:anchor];
-        }
     }
     b.shellRoot=C27GlassIvar(C27FiveLiveShell(),"_root");
     if (!C27SliderClockIsAnimating(b)) {
@@ -1186,8 +1181,23 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
             inExpanded = (b.module == exp || b.module == expContent ||
                           [a isDescendantOfView:exp] ||
                           ([expContent isKindOfClass:UIView.class] && [a isDescendantOfView:expContent]) ||
-                          ([expContainer isKindOfClass:UIView.class] && [a isDescendantOfView:expContainer]) ||
-                          (hasScroll && ![a isDescendantOfView:scroll]));
+                          ([expContainer isKindOfClass:UIView.class] && [a isDescendantOfView:expContainer]));
+        }
+        // Only the expanded vertical rails need a different resting radius.
+        // Preserve the compact value: endTransitionGeometry reads it again.
+        BOOL rail = NO;
+        if (inExpanded && !c27CollapsingExpanded && !finishingCollapse &&
+            (b.sliderOwner || b.sliderTrack) && a.bounds.size.height > a.bounds.size.width * 1.4 &&
+            C27GlassFiniteRect(a.bounds)) {
+            rail = C27GlassIs(expContent,"C27BrightnessView") || C27GlassIs(expContent,"C27VolumeView") ||
+                   C27GlassIs(b.sliderOwner,"CCUISteppedSliderView") || C27ExpandedTextSize(exp);
+        }
+        if (rail) {
+            if (!b.compactRailRadius) b.compactRailRadius = @(g.glassCornerRadius);
+            g.glassCornerRadius = a.bounds.size.width * 0.5;
+        } else if (b.compactRailRadius) {
+            g.glassCornerRadius = b.compactRailRadius.doubleValue;
+            b.compactRailRadius = nil;
         }
         if (inExpanded) {
             g.glassBackdropSuspended = NO;
@@ -1544,8 +1554,17 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
         if (expandEpoch != c27ExpandSuspendEpoch || c27CollapsingExpanded) return;
         if (suspendGen != C27FivePresentationGeneration()) return;
         id live = C27FiveLiveShell();
-        if (!live || !C27GlassIvar(live, "_expandedModule")) return;
+        UIView *expanded=C27GlassIvar(live,"_expandedModule");
+        if (!live || !expanded) return;
         c27SuspendBackgroundDuringExpand = YES;
+        UIView *content=C27FiveObject(expanded,sel_registerName("contentView"));
+        // The holder can still be transparent at the initial expand callback.
+        // Reuse this existing completion and only update the loaded options.
+        if (C27GlassIs(content,"C27BrightnessView")) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            C27GlassVisitBrightnessOptions(content,content,[NSMutableSet set]);
+            [CATransaction commit];
+        }
         C27GlassUpdateBackdropSuspension(live);
     });
     // Only schedule delayed Hearing card rescans when expanding non-slider/non-media

@@ -20,7 +20,6 @@ static constexpr MTLPixelFormat kPyramidFormat = MTLPixelFormatBGRA8Unorm;
 
 struct LGMipSlot {
     id<MTLTexture> tex = nil;
-    id<MTLTexture> levelViews[kMaxPyramidLevels] = {};
     NSUInteger w = 0;
     NSUInteger h = 0;
     uint64_t lastUse = 0;
@@ -59,7 +58,6 @@ static void ResetLocked(id<MTLDevice> device) {
     gClear1x1 = nil;
     for (uint32_t i = 0; i < kMipCacheSlots; ++i) {
         gMipCache[i].tex = nil;
-        for (NSUInteger lv = 0; lv < kMaxPyramidLevels; ++lv) gMipCache[i].levelViews[lv] = nil;
         gMipCache[i].w = 0;
         gMipCache[i].h = 0;
         gMipCache[i].lastUse = 0;
@@ -147,15 +145,9 @@ static id<MTLRenderPipelineState> EnsureGlassPipelineLocked(id<MTLDevice> device
     return pso;
 }
 
-static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device,
-                                       NSUInteger reqW,
-                                       NSUInteger reqH,
-                                       uintptr_t cmdKey,
-                                       id<MTLTexture> __strong *outViews) {
-    NSUInteger alignedW = (reqW + 15u) & ~((NSUInteger)15u);
-    NSUInteger alignedH = (reqH + 15u) & ~((NSUInteger)15u);
-    const NSUInteger w = alignedW < 16u ? 16u : (alignedW > kMaxPyramidDim ? kMaxPyramidDim : alignedW);
-    const NSUInteger h = alignedH < 16u ? 16u : (alignedH > kMaxPyramidDim ? kMaxPyramidDim : alignedH);
+static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device, NSUInteger reqW, NSUInteger reqH, uintptr_t cmdKey) {
+    const NSUInteger w = reqW < 16u ? 16u : (reqW > kMaxPyramidDim ? kMaxPyramidDim : reqW);
+    const NSUInteger h = reqH < 16u ? 16u : (reqH > kMaxPyramidDim ? kMaxPyramidDim : reqH);
     const uint64_t tick = ++gMipUseTick;
     int lruIdx = -1;
     uint64_t lruTick = UINT64_MAX;
@@ -164,9 +156,6 @@ static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device,
         if (gMipCache[i].tex && gMipCache[i].w == w && gMipCache[i].h == h) {
             gMipCache[i].lastUse = tick;
             gMipCache[i].lastCmdKey = cmdKey;
-            if (outViews) {
-                for (NSUInteger lv = 0; lv < kMaxPyramidLevels; ++lv) outViews[lv] = gMipCache[i].levelViews[lv];
-            }
             return gMipCache[i].tex;
         }
         if (gMipCache[i].lastUse < lruTick) {
@@ -185,25 +174,12 @@ static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device,
     desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
     desc.storageMode = MTLStorageModePrivate;
     id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
-    id<MTLTexture> views[kMaxPyramidLevels] = {};
-    if (tex) {
-        for (NSUInteger lv = 1; lv < levels && lv < kMaxPyramidLevels; ++lv) {
-            views[lv] = [tex newTextureViewWithPixelFormat:kPyramidFormat
-                                               textureType:MTLTextureType2D
-                                                    levels:NSMakeRange(lv, 1)
-                                                    slices:NSMakeRange(0, 1)];
-        }
-        if (lruIdx >= 0) {
-            gMipCache[lruIdx].tex = tex;
-            for (NSUInteger lv = 0; lv < kMaxPyramidLevels; ++lv) gMipCache[lruIdx].levelViews[lv] = views[lv];
-            gMipCache[lruIdx].w = w;
-            gMipCache[lruIdx].h = h;
-            gMipCache[lruIdx].lastUse = tick;
-            gMipCache[lruIdx].lastCmdKey = cmdKey;
-        }
-        if (outViews) {
-            for (NSUInteger lv = 0; lv < kMaxPyramidLevels; ++lv) outViews[lv] = views[lv];
-        }
+    if (tex && lruIdx >= 0) {
+        gMipCache[lruIdx].tex = tex;
+        gMipCache[lruIdx].w = w;
+        gMipCache[lruIdx].h = h;
+        gMipCache[lruIdx].lastUse = tick;
+        gMipCache[lruIdx].lastCmdKey = cmdKey;
     }
     return tex;
 }
@@ -443,7 +419,6 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
     id<MTLRenderPipelineState> glassPipe = nil;
     id<MTLTexture> clearTex = nil;
     id<MTLTexture> mipTex = nil;
-    id<MTLTexture> mipViews[kMaxPyramidLevels] = {};
     {
         ScopedLock guard(&gLock);
         ResetLocked(device);
@@ -453,7 +428,7 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
         glassPipe = EnsureGlassPipelineLocked(device, lib, destinationTexture.pixelFormat);
         clearTex = EnsureClear1x1Locked(device);
         const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
-        mipTex = AcquireMipLocked(device, pyrW, pyrH, cmdKey, mipViews);
+        mipTex = AcquireMipLocked(device, pyrW, pyrH, cmdKey);
         copyPipe = gCopyPipe;
         blurPipe = gBlurPipe;
     }
@@ -505,13 +480,10 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
         const NSUInteger dstActiveW = (pyrW >> dstLvl) > 1 ? (pyrW >> dstLvl) : 1;
         const NSUInteger dstActiveH = (pyrH >> dstLvl) > 1 ? (pyrH >> dstLvl) : 1;
 
-        id<MTLTexture> dstView = (dstLvl < kMaxPyramidLevels) ? mipViews[dstLvl] : nil;
-        if (!dstView) {
-            dstView = [mipTex newTextureViewWithPixelFormat:kPyramidFormat
-                                                textureType:MTLTextureType2D
-                                                     levels:NSMakeRange(dstLvl, 1)
-                                                     slices:NSMakeRange(0, 1)];
-        }
+        id<MTLTexture> dstView = [mipTex newTextureViewWithPixelFormat:kPyramidFormat
+                                                           textureType:MTLTextureType2D
+                                                                levels:NSMakeRange(dstLvl, 1)
+                                                                slices:NSMakeRange(0, 1)];
         if (!dstView) break;
         MTLRenderPassDescriptor *bPass = [MTLRenderPassDescriptor renderPassDescriptor];
         bPass.colorAttachments[0].texture = dstView;
@@ -586,7 +558,6 @@ void LGBackboardRendererShutdown(void) {
     gClear1x1 = nil;
     for (uint32_t i = 0; i < kMipCacheSlots; ++i) {
         gMipCache[i].tex = nil;
-        for (NSUInteger lv = 0; lv < kMaxPyramidLevels; ++lv) gMipCache[i].levelViews[lv] = nil;
         gMipCache[i].w = 0;
         gMipCache[i].h = 0;
         gMipCache[i].lastUse = 0;
