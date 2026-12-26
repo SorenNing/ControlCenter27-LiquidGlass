@@ -50,6 +50,8 @@ static Class materialClass;
 @property(nonatomic, weak) UIView *sliderOwner;
 @property(nonatomic, strong) NSNumber *compactRailRadius;
 @property(nonatomic, weak) UIView *panelHost;
+// Expanded controls may be reparented into the shell's separate background holder.
+@property(nonatomic, weak) UIView *expandedOptionOwner;
 @property(nonatomic) BOOL ownsMask;
 @property(nonatomic) BOOL replace;
 @property(nonatomic) BOOL sliderTrack;
@@ -187,10 +189,6 @@ static NSUInteger C27MediaSettledFrames;
 static void C27MediaStop(void);
 static void C27GlassQueueRefresh(void);
 static void C27GlassQueueCoalescedRefresh(void);
-static NSString *C27GlassBackdropGroupFor(UIView *anchor, UIView *module, BOOL inside, C27GlassBinding *binding);
-static BOOL C27SliderClockIsAnimating(C27GlassBinding *binding);
-static __weak UIView *c27RefreshExpanded, *c27RefreshDrag, *c27RefreshResize, *c27RefreshResizeFinish;
-static BOOL c27RefreshSnapshotActive;
 static void C27SliderStopObserving(void);
 static void C27SliderReleaseNativeClock(C27GlassBinding *binding);
 static void C27SliderSyncGeometry(UIView *slider);
@@ -547,9 +545,6 @@ static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL insi
             [parent insertSubview:b.glass aboveSubview:anchor];
     }
     b.shellRoot=C27GlassIvar(C27FiveLiveShell(),"_root");
-    if (!C27SliderClockIsAnimating(b)) {
-        b.glass.glassBackdropGroupName=C27GlassBackdropGroupFor(anchor,module,inside,b);
-    }
     // Never commit final model position/bounds on top of a live presentation sample.
     if (C27MediaAlign(b)) { C27GlassApplyVisibility(b); return; }
     if (b.sliderTrack && !CGRectIsEmpty(b.glass.bounds) && (C27SliderObservedAnchor(anchor) || C27GlassChainInFlight(anchor))) { C27GlassApplyVisibility(b); return; }
@@ -936,15 +931,8 @@ static void C27GlassWalk(UIView *view, UIView *scope, BOOL slider,
         // traversal. Brightness's expanded options are siblings in its
         // background controller or direct sibling sliders; visit them too.
         if (C27GlassIs(view,"C27BrightnessView") || C27GlassIs(view,"C27VolumeView")) {
+            // Keep direct side rails and reparented options in one ownership pass.
             C27GlassVisitBrightnessOptions(view,scope,seen);
-            if (C27GlassIs(view,"C27BrightnessView")) {
-                UIView *primary=C27GlassIvar(view,"_slider");
-                NSMutableSet<UIView *> *extra=[NSMutableSet set];
-                for (UIView *sub in [view.subviews copy]) {
-                    if (sub==primary || [sub isKindOfClass:C27GlassView.class]) continue;
-                    C27GlassWalkOptions(sub,view,scope,seen,extra);
-                }
-            }
         }
         return;
     }
@@ -1096,61 +1084,6 @@ static BOOL pending;
 static BOOL pendingCoalesced;
 static NSUInteger c27RefreshCoalesceGen;
 
-// Assign a Z-plane-isolated backdrop group name for _material (UIVisualEffectView Light)
-// so non-overlapping peer modules on the same Z-plane share ONE single GPU blur pass
-// in backboardd instead of ~25 separate framebuffer resolves & tile flushes per frame.
-static NSString *C27GlassBackdropGroupFor(UIView *anchor, UIView *module, BOOL inside, C27GlassBinding *binding) {
-    if (!anchor || inside || binding.panelHost) return nil;
-    id shell=C27FiveLiveShell();
-    UIView *exp=c27RefreshSnapshotActive ? c27RefreshExpanded : C27GlassIvar(shell,"_expandedModule");
-    UIView *expContent=exp ? C27FiveObject(exp,sel_registerName("contentView")) : nil;
-    UIView *drag=c27RefreshSnapshotActive ? c27RefreshDrag : C27GlassIvar(shell,"_dragView");
-    UIView *rsz=c27RefreshSnapshotActive ? c27RefreshResize : C27GlassIvar(shell,"_resizeView");
-    UIView *rszf=c27RefreshSnapshotActive ? c27RefreshResizeFinish : C27GlassIvar(shell,"_resizeFinishView");
-    UIView *conn=nil;
-    BOOL isConnOuter=NO;
-    for (UIView *p=anchor; p; p=p.superview) {
-        if (p==drag || p==rsz || p==rszf || C27GlassIs(p,"C27ScaledHostView") ||
-            C27GlassIs(p,"C27BackgroundHolder") || C27GlassIs(p,"C27ResizeHandle")) return nil;
-        if (C27GlassIs(p,"C27ConnectivityView")) {
-            conn=p;
-            isConnOuter=(anchor==C27GlassIvar(p,"_backgroundMaterial"));
-        }
-        if (C27GlassIs(p,"C27ModuleView")) {
-            UIView *closeBox=C27GlassIvar(p,"_closeBox");
-            UIView *resizeHandle=C27GlassIvar(p,"_resizeHandle");
-            if ((closeBox && [anchor isDescendantOfView:closeBox]) ||
-                (resizeHandle && [anchor isDescendantOfView:resizeHandle])) return nil;
-        }
-        if (p==exp || p==expContent) {
-            // Peer tiles/buttons inside an expanded Connectivity modal still share
-            // one non-overlapping Z-plane; everything else floating stays ungrouped.
-            if (conn && !isConnOuter) break;
-            return nil;
-        }
-    }
-    if (conn && !isConnOuter) {
-        return [NSString stringWithFormat:@"C27GlassConn.%p",conn];
-    }
-    if (module && (module==exp || module==expContent || module==drag || module==rsz || module==rszf))
-        return nil;
-    return @"C27GlassGrid.L0";
-}
-
-static void C27GlassDetachGroupForModule(id module) {
-    if (![module isKindOfClass:UIView.class]) return;
-    UIView *mod=(UIView *)module;
-    UIView *content=C27FiveObject(mod,sel_registerName("contentView"));
-    for (C27GlassBinding *b in bindings.allObjects) {
-        UIView *a=b.anchor;
-        if (!a) continue;
-        if (b.module==mod || b.module==content || [a isDescendantOfView:mod] ||
-            ([content isKindOfClass:UIView.class] && [a isDescendantOfView:content])) {
-            b.glass.glassBackdropGroupName=nil;
-        }
-    }
-}
-
 // Suspend CABackdropLayer / gaussian blur capture on off-screen paging cards
 // and on background grid cards occluded behind an expanded module, so backboardd
 // never runs 20-35 invisible full-screen blur passes per frame.
@@ -1168,6 +1101,13 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
     UIView *expContainer = C27GlassIvar(shell, "_expandedContainer");
     BOOL suspendOccluded = c27SuspendBackgroundDuringExpand && !c27CollapsingExpanded &&
                            !finishingCollapse && [exp isKindOfClass:UIView.class];
+    UIView *brightnessHolder=nil, *brightnessOptions=nil;
+    if (C27GlassIs(expContent,"C27BrightnessView")) {
+        UIView *holder=C27GlassIvar(expContent,"_holder");
+        if (C27GlassIs(holder,"C27BackgroundHolder")) brightnessHolder=holder;
+        UIViewController *background=C27GlassIvar(expContent,"_background");
+        if ([background isKindOfClass:UIViewController.class]) brightnessOptions=background.viewIfLoaded;
+    }
     for (C27GlassBinding *b in bindings.allObjects) {
         UIView *a = b.anchor;
         C27GlassView *g = b.glass;
@@ -1178,7 +1118,12 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
         }
         BOOL inExpanded = NO;
         if (exp) {
-            inExpanded = (b.module == exp || b.module == expContent ||
+            UIView *owner=b.expandedOptionOwner;
+            BOOL attachedOption=owner && (owner==exp || owner==expContent) && a.window &&
+                b.shellRoot && [a isDescendantOfView:b.shellRoot];
+            inExpanded = (attachedOption || b.module == exp || (expContent && b.module == expContent) ||
+                          (brightnessHolder && [a isDescendantOfView:brightnessHolder]) ||
+                          (brightnessOptions && [a isDescendantOfView:brightnessOptions]) ||
                           [a isDescendantOfView:exp] ||
                           ([expContent isKindOfClass:UIView.class] && [a isDescendantOfView:expContent]) ||
                           ([expContainer isKindOfClass:UIView.class] && [a isDescendantOfView:expContainer]));
@@ -1225,6 +1170,8 @@ void C27GlassRefreshModules(id shell) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         C27GlassEnsureShellBackdrop(shell);
+        UIView *material=C27GlassIvar(shell,"_background");
+        [C27GlassView syncSceneBeforeMaterial:C27GlassIsMaterial(material) ? material : nil];
         NSMutableSet<UIView *> *seen=[NSMutableSet set];
         NSMutableArray *modules=[list mutableCopy];
         id expanded=C27GlassIvar(shell,"_expandedModule");
@@ -1234,11 +1181,10 @@ void C27GlassRefreshModules(id shell) {
         UIView *dragV=C27GlassIvar(shell,"_dragView");
         UIView *resizeV=C27GlassIvar(shell,"_resizeView");
         UIView *resizeFinV=C27GlassIvar(shell,"_resizeFinishView");
-        c27RefreshExpanded=[expanded isKindOfClass:UIView.class] ? expanded : nil;
-        c27RefreshDrag=[dragV isKindOfClass:UIView.class] ? dragV : nil;
-        c27RefreshResize=[resizeV isKindOfClass:UIView.class] ? resizeV : nil;
-        c27RefreshResizeFinish=[resizeFinV isKindOfClass:UIView.class] ? resizeFinV : nil;
-        c27RefreshSnapshotActive=YES;
+        UIView *c27RefreshExpanded=[expanded isKindOfClass:UIView.class] ? expanded : nil;
+        UIView *c27RefreshDrag=[dragV isKindOfClass:UIView.class] ? dragV : nil;
+        UIView *c27RefreshResize=[resizeV isKindOfClass:UIView.class] ? resizeV : nil;
+        UIView *c27RefreshResizeFinish=[resizeFinV isKindOfClass:UIView.class] ? resizeFinV : nil;
         UIView *transientViews[3]={c27RefreshDrag,c27RefreshResize,c27RefreshResizeFinish};
         for (NSUInteger i=0;i<3;i++) {
             UIView *view=transientViews[i];
@@ -1270,7 +1216,9 @@ void C27GlassRefreshModules(id shell) {
             }
         }
         UIView *expContainer = C27GlassIvar(shell, "_expandedContainer");
-        if (c27RefreshExpanded || (expContainer && expContainer.subviews.count > 0)) {
+        UIView *activeContent=c27RefreshExpanded ? C27FiveObject(c27RefreshExpanded,sel_registerName("contentView")) : nil;
+        BOOL knownRail=C27GlassIs(activeContent,"C27BrightnessView") || C27GlassIs(activeContent,"C27VolumeView");
+        if (!knownRail && (c27RefreshExpanded || (expContainer && expContainer.subviews.count > 0))) {
             // Expanded Hearing module lives inside shell._expandedContainer ->
             // C27ModuleContainerViewController -> HACCModuleViewController.
             // Scan _expandedContainer directly first so paging grid tiles never
@@ -1303,8 +1251,6 @@ void C27GlassRefreshModules(id shell) {
         }
         C27GlassUpdateBackdropSuspension(shell);
     } @finally {
-        c27RefreshSnapshotActive=NO;
-        c27RefreshExpanded=c27RefreshDrag=c27RefreshResize=c27RefreshResizeFinish=nil;
         [CATransaction commit];
         refreshing=NO;
     }
@@ -1324,6 +1270,8 @@ void C27GlassEndPresentation(void) {
         if (C27FiveIsPresented()) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         for (C27GlassBinding *b in bindings.allObjects) C27GlassDetach(b);
+        [C27GlassView syncSceneBeforeMaterial:nil];
+        c27RecordingMenu=nil;
         for (C27GlassSuppression *s in suppressions.allObjects) [s restore];
         [suppressions removeAllObjects];
         C27GlassRestoreAllArtwork();
@@ -1469,10 +1417,6 @@ static void C27GlassRefreshSingleModule(id shell, id module) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         NSMutableSet<UIView *> *seen=[NSMutableSet set];
-        id expanded=C27GlassIvar(shell,"_expandedModule");
-        c27RefreshExpanded=[expanded isKindOfClass:UIView.class] ? expanded : wrapper;
-        c27RefreshDrag=c27RefreshResize=c27RefreshResizeFinish=nil;
-        c27RefreshSnapshotActive=YES;
         UIView *content=C27FiveObject(wrapper,sel_registerName("contentView"));
         if (C27GlassIs(content,"C27NowPlayingView")) {
             if ([content isDescendantOfView:shellRoot]) C27GlassBindMedia(content,seen);
@@ -1502,8 +1446,6 @@ static void C27GlassRefreshSingleModule(id shell, id module) {
         }
         C27GlassUpdateBackdropSuspension(shell);
     } @finally {
-        c27RefreshSnapshotActive=NO;
-        c27RefreshExpanded=c27RefreshDrag=c27RefreshResize=c27RefreshResizeFinish=nil;
         [CATransaction commit];
         refreshing=NO;
     }
@@ -1513,11 +1455,61 @@ static IMP editingOriginal, resizeChangedOriginal, resizeFinishOriginal;
 static IMP dragFinishOriginal, dragPressOriginal;
 static IMP scrollDidScrollOriginal, scrollDidEndDecelOriginal, scrollDidEndDragOriginal;
 static IMP moduleSizeOriginal, moduleResizeContentOriginal;
-static IMP bgHolderLayoutOriginal, roundBtnSelectedOriginal;
+static IMP bgHolderLayoutOriginal, roundBtnSelectedOriginal, optionLabelLayoutOriginal;
+static __weak UIView *c27LastBrightnessHolder;
+static CGSize c27LastBrightnessSize;
+static NSUInteger c27LastBrightnessEpoch, c27LastBrightnessCount;
+// A labeled button can arrive after the menu's last layout, or be a sibling
+// of the menu instead of a child. Sync just this button, never walk a window.
+static void C27OptionLabelLayout(UIView *label,SEL cmd) {
+    if (optionLabelLayoutOriginal) ((void(*)(id,SEL))optionLabelLayoutOriginal)(label,cmd);
+    if (!NSThread.isMainThread || refreshing || c27CollapsingExpanded || !C27FiveIsPresented() || !label.window) return;
+    id shell=C27FiveLiveShell();
+    UIView *root=C27GlassIvar(shell,"_root");
+    if (!root || ![label isDescendantOfView:root]) return;
+    UIView *owner=nil;
+    UIView *exp=C27GlassIvar(shell,"_expandedModule");
+    UIView *content=C27FiveObject(exp,sel_registerName("contentView"));
+    if (C27GlassIs(content,"C27BrightnessView")) {
+        UIView *holder=C27GlassIvar(content,"_holder");
+        UIViewController *background=C27GlassIvar(content,"_background");
+        UIView *loaded=[background isKindOfClass:UIViewController.class] ? background.viewIfLoaded : nil;
+        if (C27SliderWithin(label,content) || (holder && C27SliderWithin(label,holder)) ||
+            (loaded && C27SliderWithin(label,loaded))) owner=content;
+    } else {
+        UIView *menu=C27GlassIvar(shell,"_menuContainer");
+        if (menu && C27RecordingController(C27GlassIvar(shell,"_menuController")) && C27SliderWithin(label,menu)) owner=menu;
+        else if (C27MicLabel(label) && C27ExpandedOption(label,label)) owner=label;
+    }
+    if (!owner) return;
+    refreshing=YES;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try { C27BindExpandedRound(label,owner,label,label,[NSMutableSet set],[NSMutableSet set]); }
+    @finally { [CATransaction commit]; refreshing=NO; }
+}
 static void C27GlassBgHolderLayout(UIView *view,SEL cmd) {
     if (bgHolderLayoutOriginal) ((void(*)(id,SEL))bgHolderLayoutOriginal)(view,cmd);
     if (!NSThread.isMainThread || !C27FiveIsPresented()) return;
-    if (!view.hidden && view.alpha>0.01) C27GlassQueueCoalescedRefresh();
+    if (view.hidden || view.alpha<=0.01 || refreshing) return;
+    id shell=C27FiveLiveShell();
+    UIView *expanded=C27GlassIvar(shell,"_expandedModule");
+    UIView *owner=C27FiveObject(expanded,sel_registerName("contentView"));
+    if (!c27CollapsingExpanded && C27GlassIs(owner,"C27BrightnessView") &&
+        view==C27GlassIvar(owner,"_holder") && owner.window && owner.window==view.window) {
+        NSUInteger count=view.subviews.count;
+        if (c27LastBrightnessHolder==view && c27LastBrightnessEpoch==c27ExpandSuspendEpoch &&
+            c27LastBrightnessCount==count && CGSizeEqualToSize(view.bounds.size,c27LastBrightnessSize)) return;
+        c27LastBrightnessHolder=view;
+        c27LastBrightnessEpoch=c27ExpandSuspendEpoch;
+        c27LastBrightnessSize=view.bounds.size;
+        c27LastBrightnessCount=count;
+        refreshing=YES;
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        @try { C27GlassVisitBrightnessOptions(owner,owner,[NSMutableSet set]); }
+        @finally { [CATransaction commit]; refreshing=NO; }
+        return;
+    }
+    C27GlassQueueCoalescedRefresh();
 }
 static void C27GlassRoundBtnSelected(UIView *view,SEL cmd,BOOL selected) {
     BOOL changed=NO;
@@ -1525,7 +1517,15 @@ static void C27GlassRoundBtnSelected(UIView *view,SEL cmd,BOOL selected) {
     if (roundBtnSelectedOriginal) ((void(*)(id,SEL,BOOL))roundBtnSelectedOriginal)(view,cmd,selected);
     if (changed && NSThread.isMainThread && C27FiveIsPresented()) {
         UIView *root=C27GlassIvar(C27FiveLiveShell(),"_root");
-        if (root && [view isDescendantOfView:root]) C27GlassQueueCoalescedRefresh();
+        if (!root || ![view isDescendantOfView:root]) return;
+        if (selected) {
+            UIView *bg=C27FiveObject(view,sel_registerName("normalStateBackgroundView"));
+            C27OptionColorLease *lease=bg ? objc_getAssociatedObject(bg,&c27OptionColorKey) : nil;
+            if (lease.roundOwner==view) C27OptionRelease(lease);
+            C27OptionColorLease *inside=objc_getAssociatedObject(view,&c27OptionColorKey);
+            if (inside.expanded) C27OptionRelease(inside);
+        }
+        C27GlassQueueCoalescedRefresh();
     }
 }
 static void C27GlassRelayout(id shell,SEL cmd) {
@@ -1539,7 +1539,6 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
     c27CollapsingExpanded = NO;
     c27SuspendBackgroundDuringExpand = NO;
     const NSUInteger expandEpoch = ++c27ExpandSuspendEpoch;
-    C27GlassDetachGroupForModule(module);
     C27SliderBeginShellTransition(shell,module);
     UIView *expContent = C27FiveObject(module, sel_registerName("contentView"));
     if (C27GlassIs(expContent, "C27NowPlayingView")) C27MediaClockAttach(expContent);
@@ -1557,14 +1556,9 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
         UIView *expanded=C27GlassIvar(live,"_expandedModule");
         if (!live || !expanded) return;
         c27SuspendBackgroundDuringExpand = YES;
-        UIView *content=C27FiveObject(expanded,sel_registerName("contentView"));
-        // The holder can still be transparent at the initial expand callback.
-        // Reuse this existing completion and only update the loaded options.
-        if (C27GlassIs(content,"C27BrightnessView")) {
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            C27GlassVisitBrightnessOptions(content,content,[NSMutableSet set]);
-            [CATransaction commit];
-        }
+        // A partial holder-only refresh here used to release live side rails
+        // right at the end of the transition. Refresh only suspension; the
+        // expansion and holder layout paths own option discovery and cleanup.
         C27GlassUpdateBackdropSuspension(live);
     });
     // Only schedule delayed Hearing card rescans when expanding non-slider/non-media
@@ -1905,7 +1899,6 @@ static void C27GlassDragFinished(id shell,SEL cmd,id module,BOOL cancelled) {
     C27GlassRefreshModules(shell);
 }
 static void C27GlassDragPress(id shell,SEL cmd,id module) {
-    C27GlassDetachGroupForModule(module);
     if (dragPressOriginal) ((void(*)(id,SEL,id))dragPressOriginal)(shell,cmd,module);
     if (module) C27GlassRefreshSingleModule(shell, module);
     else C27GlassRefreshModules(shell);
@@ -2007,7 +2000,12 @@ void C27GlassInstall(void) {
         moduleInstalled[i]=YES;
         MSHookMessageEx(moduleClass,moduleHooks[i].sel,moduleHooks[i].hook,moduleHooks[i].original);
     }
-    static BOOL bgHolderInstalled, roundBtnInstalled;
+    static BOOL bgHolderInstalled, roundBtnInstalled, labelLayoutInstalled;
+    Class labelClass=objc_getClass("CCUILabeledRoundButton");
+    if (!labelLayoutInstalled && C27HookCanInstall(labelClass,selector,"v",@[])) {
+        labelLayoutInstalled=YES;
+        MSHookMessageEx(labelClass,selector,(IMP)C27OptionLabelLayout,&optionLabelLayoutOriginal);
+    }
     Class bgHolderClass=objc_getClass("C27BackgroundHolder");
     if (!bgHolderInstalled && C27HookCanInstall(bgHolderClass,@selector(layoutSubviews),"v",@[])) {
         bgHolderInstalled=YES;

@@ -35,6 +35,49 @@ static UIView *C27PanelSurface(UIViewController *vc, UIView *card) {
     return found;
 }
 
+// ReplayKit may attach the microphone outside the recording card. Keep the
+// targets table and start/stop action completely out of accessory discovery.
+static BOOL C27RecordingAccessory(id candidate,UIView *host,NSMutableSet<UIView *> *seen,
+                                   NSMutableSet<UIView *> *buttons) {
+    if ([candidate isKindOfClass:UIViewController.class]) candidate=[(UIViewController *)candidate viewIfLoaded];
+    if (![candidate isKindOfClass:UIView.class] || !C27SliderWithin(candidate,host)) return NO;
+    UIView *node=candidate;
+    if (C27BindExpandedRound(node,host,host,host,seen,buttons)) return YES;
+    if ([node isKindOfClass:UIControl.class] && C27OptionRound(node)) {
+        C27OptionPlate(node,host,host,host,NO,seen,buttons);
+        return [buttons containsObject:node];
+    }
+    return NO;
+}
+static void C27VisitRecordingButtons(UIViewController *controller,UIView *host,NSMutableSet<UIView *> *seen) {
+    NSMutableSet<UIView *> *buttons=[NSMutableSet set];
+    const char *fields[]={"_microphoneButton","_microphoneButtonViewController","_microphoneButtonView",
+                          "_microphoneToggleButton","_micButton","_audioButton"};
+    for (NSUInteger i=0;i<sizeof(fields)/sizeof(*fields);i++) {
+        if (C27RecordingAccessory(C27GlassIvar(controller,fields[i]),host,seen,buttons)) return;
+    }
+    for (UIViewController *child in controller.childViewControllers) {
+        if (C27RecordingAccessory(child,host,seen,buttons)) return;
+    }
+    // Inspect only known content hosts and their immediate children, never a window/list.
+    UIView *card=controller.viewIfLoaded;
+    UIView *roots[]={C27GlassIvar(controller,"_footerButtonView"),C27GlassIvar(controller,"_customContentView"),
+                     C27FiveObject(controller,sel_registerName("footerView")),card,host};
+    for (NSUInteger i=0;i<sizeof(roots)/sizeof(*roots);i++) {
+        UIView *local=roots[i];
+        if (!C27SliderWithin(local,host) || [local isKindOfClass:UIScrollView.class]) continue;
+        if (C27RecordingAccessory(local,host,seen,buttons)) return;
+        for (UIView *node in local.subviews) {
+            if (node==card || [node isKindOfClass:C27GlassView.class] || [node isKindOfClass:UIScrollView.class]) continue;
+            if (C27RecordingAccessory(node,host,seen,buttons)) return;
+            if (local==host || local==roots[0] || local==roots[1]) {
+                for (UIView *sub in node.subviews)
+                    if (C27RecordingAccessory(sub,host,seen,buttons)) return;
+            }
+        }
+    }
+}
+
 static void C27GlassVisitPanels(id shell, UIView *root, NSMutableSet<UIView *> *seen) {
     if (!NSThread.isMainThread || !shell || shell!=C27FiveLiveShell()) return;
     UIViewController *vc=C27GlassIvar(shell,"_menuController");
@@ -44,14 +87,22 @@ static void C27GlassVisitPanels(id shell, UIView *root, NSMutableSet<UIView *> *
     if ([root isKindOfClass:UIView.class] && root==C27GlassIvar(shell,"_root") && root.window &&
         C27GlassIs(host,"C27ScaledHostView") && host.superview==root && card.superview==host &&
         card.window==root.window) leaf=C27PanelSurface(vc,card);
-    if (!leaf) return;
-    CGFloat radius=leaf.layer.cornerRadius;
-    if (radius<=0 && card.clipsToBounds) radius=card.layer.cornerRadius;
-    C27GlassBind(leaf,card,YES,NO,radius,seen);
-    if ([seen containsObject:leaf]) {
-        C27GlassBinding *binding=objc_getAssociatedObject(leaf,&bindingKey);
-        binding.panelHost=host;
+    BOOL recording=C27RecordingController(vc) && [host isKindOfClass:UIView.class] && root.window &&
+        host.window==root.window && [host isDescendantOfView:root];
+    if (leaf) {
+        CGFloat radius=leaf.layer.cornerRadius;
+        if (radius<=0 && card.clipsToBounds) radius=card.layer.cornerRadius;
+        C27GlassBind(leaf,card,YES,NO,radius,seen);
+        if ([seen containsObject:leaf]) {
+            C27GlassBinding *binding=objc_getAssociatedObject(leaf,&bindingKey);
+            binding.panelHost=host;
+        }
     }
+    if (recording) {
+        C27VisitRecordingButtons(vc,host,seen);
+        return;
+    }
+    if (!leaf) return;
     // Also bind footer/accessory round buttons inside expanded menu panels (e.g. Screen Recording Mic toggle).
     NSMutableSet<UIView *> *panelButtons=[NSMutableSet set];
     for (UIView *sub in [host.subviews copy]) {
@@ -83,6 +134,11 @@ static BOOL C27PanelRetainWhileAttached(C27GlassBinding *binding, UIView *root) 
 
 static IMP C27PanelPresentOrig, C27PanelDismissOrig, C27PanelFinishOrig, C27PanelFitOrig;
 static void C27PanelPresent(id shell,SEL cmd,id controller,id source) {
+    if (shell==C27FiveLiveShell() && NSThread.isMainThread) {
+        c27RecordingMenu=nil;
+        if ([controller isKindOfClass:UIViewController.class] &&
+            (C27RecordingModule(source) || C27RecordingController(controller))) c27RecordingMenu=controller;
+    }
     ((void(*)(id,SEL,id,id))C27PanelPresentOrig)(shell,cmd,controller,source);
     C27GlassRefreshModules(shell); // after native restyle/layout, not at VC loadView
     C27GlassQueueRefresh();
@@ -93,6 +149,7 @@ static void C27PanelDismiss(id shell,SEL cmd) {
 }
 static void C27PanelFinish(id shell,SEL cmd) {
     ((void(*)(id,SEL))C27PanelFinishOrig)(shell,cmd);
+    if (shell==C27FiveLiveShell() && !C27GlassIvar(shell,"_menuController")) c27RecordingMenu=nil;
     C27GlassRefreshModules(shell);
 }
 static void C27PanelFit(id host,SEL cmd) {

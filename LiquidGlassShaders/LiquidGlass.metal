@@ -532,6 +532,9 @@ fragment float4 lgBackboardGlassFragment(LGVertexOut in [[stage_in]],
   }
 
   float4 glass = clamp(result, 0.0f, 1.0f) * u.recipe[LG_OPACITY];
+  // The old source term is identically zero here. Keep all partial coverage,
+  // highlights, antialiasing and rim pixels on the original blend path.
+  if (glass.a == 1.0f) return glass;
   float2 bgUV = p * u.mapTransform.xy + u.mapTransform.zw;
   float4 behind = uBackdrop.sample(s, bgUV, level(0.0f));
   return float4(glass.rgb + behind.rgb * (1.0f - glass.a), 1.0f);

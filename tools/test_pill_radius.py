@@ -104,16 +104,25 @@ assert 'MRUContinuousSliderView' in inc
 assert 'MRUVolumeSlider' in host
 assert '!background.hidden' in slider_inc
 assert 'C27ClockLayerMaybeWatched' in (ROOT / 'C27SliderClock.inc').read_text()
-assert 'C27GlassSetBackdropPaused' in host and 'C27GlassBackdropGroupFor' in host
+surface = (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text()
+assert 'C27GlassSetBackdropPaused' in host and 'syncSceneBeforeMaterial:' in host
 assert 'C27GlassQueueCoalescedRefresh' in host
-assert 'glassBackdropGroupName' in (ROOT / 'C27GlassView.m').read_text()
+assert 'syncSceneBeforeMaterial:nil' in host
+assert 'setCaptureOnly:' in surface and 'insertSublayer(source, below: bg.layer)' in surface
+assert 'viewport.masksToBounds = scene != nil' in surface
+assert 'C27GlassGrid.L0' not in host and 'setDisablesOccludedBackdropBlurs:' not in surface
 assert 'C27SetGaussianBackdropEnabled' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert '@0.25' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert 'valueIndicatorClippingView' in inc
 assert 'kCACornerCurveCircular' in inc
 assert 'C27PillUpdateSliderFillMask' in inc
 assert 'C27FillMaskBodyInset = 2.0 / 3.0' in (ROOT / 'C27FillMaskAnimation.h').read_text()
-assert 'C27BodyInset = 2.0 / 3.0' in (ROOT / 'C27GlassView.m').read_text()
+# The fill keeps its own inset. Since 2.1.0 the former raster's C27BodyInset
+# no longer exists; UI and backboard must agree on Clear's sample padding.
+assert 'nativeBackboardPadPt: CGFloat = 15.0' in surface
+assert 'CC27LG_UI_GLASS_PAD_PT       15.0f' in (ROOT / 'LiquidGlassBackboard/CC27LGBackboardIPC.h').read_text()
+assert 'g.glassCornerRadius = a.bounds.size.width * 0.5' in host
+assert 'g.glassCornerRadius = b.compactRailRadius.doubleValue' in host
 assert 'C27PillSliderReferenceView' in inc
 assert 'C27PillSliderFillView' in inc
 assert 'C27FillMaskState' in inc

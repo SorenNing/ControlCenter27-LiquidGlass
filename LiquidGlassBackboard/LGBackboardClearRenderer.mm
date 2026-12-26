@@ -18,8 +18,15 @@ static constexpr NSUInteger kMaxPyramidDim = 1536;
 static constexpr NSUInteger kMaxPyramidLevels = 7;
 static constexpr MTLPixelFormat kPyramidFormat = MTLPixelFormatBGRA8Unorm;
 
+// Cache only the two views used by the common 2x/3x Clear path. Keep local
+// strong references after leaving the lock, even if this slot is evicted.
+struct LGClearLevels {
+    id<MTLTexture> first = nil;
+    id<MTLTexture> second = nil;
+};
 struct LGMipSlot {
     id<MTLTexture> tex = nil;
+    LGClearLevels views{};
     NSUInteger w = 0;
     NSUInteger h = 0;
     uint64_t lastUse = 0;
@@ -57,6 +64,7 @@ static void ResetLocked(id<MTLDevice> device) {
     gGlassPipes = [NSMutableDictionary dictionary];
     gClear1x1 = nil;
     for (uint32_t i = 0; i < kMipCacheSlots; ++i) {
+        gMipCache[i].views = LGClearLevels{};
         gMipCache[i].tex = nil;
         gMipCache[i].w = 0;
         gMipCache[i].h = 0;
@@ -145,7 +153,18 @@ static id<MTLRenderPipelineState> EnsureGlassPipelineLocked(id<MTLDevice> device
     return pso;
 }
 
-static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device, NSUInteger reqW, NSUInteger reqH, uintptr_t cmdKey) {
+static id<MTLTexture> LGLevelView(id<MTLTexture> parent, NSUInteger level) {
+    return [parent newTextureViewWithPixelFormat:kPyramidFormat textureType:MTLTextureType2D
+                                          levels:NSMakeRange(level,1) slices:NSMakeRange(0,1)];
+}
+static void CopyClearLevelsLocked(LGMipSlot &slot, LGClearLevels *out) {
+    if (!out || !slot.tex) return;
+    if (!slot.views.first && slot.tex.mipmapLevelCount > 1) slot.views.first=LGLevelView(slot.tex,1);
+    if (!slot.views.second && slot.tex.mipmapLevelCount > 2) slot.views.second=LGLevelView(slot.tex,2);
+    *out=slot.views;
+}
+static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device, NSUInteger reqW, NSUInteger reqH,
+                                       uintptr_t cmdKey, LGClearLevels *out) {
     const NSUInteger w = reqW < 16u ? 16u : (reqW > kMaxPyramidDim ? kMaxPyramidDim : reqW);
     const NSUInteger h = reqH < 16u ? 16u : (reqH > kMaxPyramidDim ? kMaxPyramidDim : reqH);
     const uint64_t tick = ++gMipUseTick;
@@ -156,6 +175,7 @@ static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device, NSUInteger reqW, NS
         if (gMipCache[i].tex && gMipCache[i].w == w && gMipCache[i].h == h) {
             gMipCache[i].lastUse = tick;
             gMipCache[i].lastCmdKey = cmdKey;
+            CopyClearLevelsLocked(gMipCache[i],out);
             return gMipCache[i].tex;
         }
         if (gMipCache[i].lastUse < lruTick) {
@@ -175,7 +195,9 @@ static id<MTLTexture> AcquireMipLocked(id<MTLDevice> device, NSUInteger reqW, NS
     desc.storageMode = MTLStorageModePrivate;
     id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
     if (tex && lruIdx >= 0) {
+        gMipCache[lruIdx].views = LGClearLevels{};
         gMipCache[lruIdx].tex = tex;
+        CopyClearLevelsLocked(gMipCache[lruIdx],out);
         gMipCache[lruIdx].w = w;
         gMipCache[lruIdx].h = h;
         gMipCache[lruIdx].lastUse = tick;
@@ -419,6 +441,7 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
     id<MTLRenderPipelineState> glassPipe = nil;
     id<MTLTexture> clearTex = nil;
     id<MTLTexture> mipTex = nil;
+    LGClearLevels levelViews{};
     {
         ScopedLock guard(&gLock);
         ResetLocked(device);
@@ -428,7 +451,7 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
         glassPipe = EnsureGlassPipelineLocked(device, lib, destinationTexture.pixelFormat);
         clearTex = EnsureClear1x1Locked(device);
         const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
-        mipTex = AcquireMipLocked(device, pyrW, pyrH, cmdKey);
+        mipTex = AcquireMipLocked(device, pyrW, pyrH, cmdKey, request->isRegular ? nullptr : &levelViews);
         copyPipe = gCopyPipe;
         blurPipe = gBlurPipe;
     }
@@ -468,10 +491,19 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
     [copyEnc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [copyEnc endEncoding];
 
-    // Pass 2: Build 13-tap diamond blur pyramid
-    // - `clear` material uses blur=0.75 (max mip ~2.5) -> 4 levels
-    // - `regular` material uses blur=5, fillBlur=8, bleedBlur=up to 160 -> up to 7 levels (exact upstream optics)
-    const NSUInteger targetLevels = request->isRegular ? kMaxPyramidLevels : 4u;
+    // Pass 2: exact same 13 taps at each reachable mip. Clear uses lgBlurAt
+    // <= 0.75; lgLevel(0.75, d) < 2 for d <= 3.2 (and < 1 for d <= 1.5).
+    // Use actual crop density, never the screen scale, and leave headroom at
+    // the boundaries for mip-linear filtering. Other recipes keep their levels.
+    LGGlassUniforms glassU{};
+    BuildExactRecipeUniforms(request, pyrW, pyrH, texW, texH, &glassU);
+    NSUInteger targetLevels = request->isRegular ? kMaxPyramidLevels : 4u;
+    if (!request->isRegular && glassU.recipe[LG_BLUR] == 0.75f &&
+        glassU.recipe[LG_FILL_NORMAL] == 0.0f && glassU.recipe[LG_BLEED_OPACITY] == 0.0f &&
+        glassU.recipe[LG_LABEL_HEIGHT] == 0.0f) {
+        if (glassU.density <= 1.5f) targetLevels = 2u;
+        else if (glassU.density <= 3.2f) targetLevels = 3u;
+    }
     const NSUInteger maxLevels = mipTex.mipmapLevelCount < targetLevels ? mipTex.mipmapLevelCount : targetLevels;
     for (NSUInteger dstLvl = 1; dstLvl < maxLevels; ++dstLvl) {
         const NSUInteger srcLvl = dstLvl - 1;
@@ -480,17 +512,15 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
         const NSUInteger dstActiveW = (pyrW >> dstLvl) > 1 ? (pyrW >> dstLvl) : 1;
         const NSUInteger dstActiveH = (pyrH >> dstLvl) > 1 ? (pyrH >> dstLvl) : 1;
 
-        id<MTLTexture> dstView = [mipTex newTextureViewWithPixelFormat:kPyramidFormat
-                                                           textureType:MTLTextureType2D
-                                                                levels:NSMakeRange(dstLvl, 1)
-                                                                slices:NSMakeRange(0, 1)];
-        if (!dstView) break;
+        id<MTLTexture> dstView = dstLvl == 1 ? levelViews.first : (dstLvl == 2 ? levelViews.second : nil);
+        if (!dstView) dstView=LGLevelView(mipTex,dstLvl);
+        if (!dstView) return NO; // keep the already encoded native pass on allocation failure
         MTLRenderPassDescriptor *bPass = [MTLRenderPassDescriptor renderPassDescriptor];
         bPass.colorAttachments[0].texture = dstView;
         bPass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
         bPass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> bEnc = [commandBuffer renderCommandEncoderWithDescriptor:bPass];
-        if (!bEnc) break;
+        if (!bEnc) return NO;
         MTLViewport bVP = { 0.0, 0.0, (double)dstActiveW, (double)dstActiveH, 0.0, 1.0 };
         [bEnc setViewport:bVP];
         [bEnc setRenderPipelineState:blurPipe];
@@ -503,9 +533,7 @@ BOOL LGBackboardRenderGlass(id<MTLDevice> device,
         [bEnc endEncoding];
     }
 
-    // Pass 3: Render unified @glass-hq/liquid-glass shader into QuartzCore destinationTexture
-    LGGlassUniforms glassU{};
-    BuildExactRecipeUniforms(request, pyrW, pyrH, texW, texH, &glassU);
+    // Pass 3 reuses the exact uniforms computed above for this surface.
 
     MTLRenderPassDescriptor *gPass = [MTLRenderPassDescriptor renderPassDescriptor];
     gPass.colorAttachments[0].texture = destinationTexture;
@@ -557,6 +585,7 @@ void LGBackboardRendererShutdown(void) {
     gGlassPipes = nil;
     gClear1x1 = nil;
     for (uint32_t i = 0; i < kMipCacheSlots; ++i) {
+        gMipCache[i].views = LGClearLevels{};
         gMipCache[i].tex = nil;
         gMipCache[i].w = 0;
         gMipCache[i].h = 0;

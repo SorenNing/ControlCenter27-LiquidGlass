@@ -9,6 +9,7 @@ static char c27OptionColorKey, c27OptionRegistryKey;
 @property(nonatomic,strong) UIColor *saved;
 @property(nonatomic) BOOL material;
 @property(nonatomic) BOOL expanded;
+@property(nonatomic,weak) UIControl *roundOwner;
 - (void)restore;
 @end
 @implementation C27OptionColorLease
@@ -40,6 +41,25 @@ static BOOL C27ExpandedTextSize(UIView *module) {
         ([name localizedCaseInsensitiveContainsString:@"TextSize"] ||
          [name localizedCaseInsensitiveContainsString:@"Text-Size"]);
 }
+static __weak UIViewController *c27RecordingMenu;
+static BOOL C27RecordingModule(id module) {
+    NSString *name=C27FiveObject(module,sel_registerName("identifier"));
+    return [name isKindOfClass:NSString.class] && ([name hasSuffix:@"ScreenRecordingModule"] ||
+            [name hasSuffix:@"ReplayKitModule"] || [name hasSuffix:@"RPControlCenterModule"]);
+}
+static BOOL C27RecordingController(id vc) {
+    if (!vc) return NO;
+    if (vc==c27RecordingMenu || C27GlassIs(vc,"RPControlCenterMenuModuleViewController")) return YES;
+    NSString *cls=NSStringFromClass([vc class]);
+    return [cls containsString:@"RPControlCenterMenuModule"] || [cls containsString:@"ScreenRecording"] ||
+           [cls containsString:@"ReplayKit"] || [cls containsString:@"RecordingModule"];
+}
+static BOOL C27MicLabel(UIView *label) {
+    if (!C27GlassIs(label,"CCUILabeledRoundButton")) return NO;
+    NSString *title=C27FiveObject(label,sel_registerName("title"));
+    return [title isKindOfClass:NSString.class] && ([title containsString:@"麦克风"] ||
+           [title containsString:@"麥克風"] || [title localizedCaseInsensitiveContainsString:@"Microphone"]);
+}
 // Use the already visited option subtree, not a second scan of the shell.
 static BOOL C27ExpandedOption(UIView *owner,UIView *v) {
     if (c27CollapsingExpanded || !owner || !v) return NO;
@@ -47,16 +67,18 @@ static BOOL C27ExpandedOption(UIView *owner,UIView *v) {
     UIView *exp=C27GlassIvar(shell,"_expandedModule");
     if (exp && (owner==exp || owner==C27FiveObject(exp,sel_registerName("contentView")))) {
         if (C27GlassIs(owner,"C27BrightnessView")) return YES;
-        NSString *name=C27FiveObject(exp,sel_registerName("identifier"));
-        if (C27ExpandedTextSize(exp) || ([name isKindOfClass:NSString.class] &&
-            ([name hasSuffix:@"ScreenRecordingModule"] || [name hasSuffix:@"ReplayKitModule"]))) return YES;
+        if (C27ExpandedTextSize(exp) || C27RecordingModule(exp) ||
+            C27RecordingController(C27GlassIvar(owner,"_vc"))) return YES;
     }
     UIView *menu=C27GlassIvar(shell,"_menuContainer");
+    id vc=C27GlassIvar(shell,"_menuController");
+    if (C27MicLabel(owner) && [v isDescendantOfView:owner] &&
+        (C27RecordingController(vc) || C27RecordingModule(exp) || (vc && menu))) {
+        UIView *shellRoot=C27GlassIvar(shell,"_root");
+        return shellRoot && [owner isDescendantOfView:shellRoot];
+    }
     if (!menu || ![v isDescendantOfView:menu]) return NO;
-    NSString *cls=NSStringFromClass([C27GlassIvar(shell,"_menuController") class]);
-    return [cls localizedCaseInsensitiveContainsString:@"Recording"] ||
-           [cls localizedCaseInsensitiveContainsString:@"ReplayKit"] ||
-           [cls localizedCaseInsensitiveContainsString:@"TextSize"];
+    return C27RecordingController(vc) || [NSStringFromClass([vc class]) localizedCaseInsensitiveContainsString:@"TextSize"];
 }
 static BOOL C27ExpandedOptionShape(UIView *v) {
     if (!C27GlassFiniteRect(v.bounds)) return NO;
@@ -90,7 +112,18 @@ static BOOL C27OptionAvailable(UIView *v,UIView *root,UIView *scope) {
 }
 static BOOL C27OptionEligible(C27OptionColorLease *lease) {
     UIView *v=lease.surface;
-    BOOL expanded = lease.expanded && C27ExpandedOption(lease.owner,v);
+    BOOL expanded=lease.expanded && C27ExpandedOption(lease.owner,v);
+    if (lease.expanded && !expanded) return NO;
+    if (lease.roundOwner) {
+        // CCUI gives the normal state a dedicated paint slot. The glyph, label,
+        // selected background and press animations are siblings, not this slot.
+        UIControl *button=lease.roundOwner;
+        C27GlassBinding *b=lease.binding;
+        return expanded && button==v.superview && !button.selected &&
+            C27FiveObject(button,sel_registerName("normalStateBackgroundView"))==v &&
+            C27OptionRootAttached(lease.root,lease.owner) && C27OptionAvailable(v,lease.root,lease.scope) &&
+            (!v.layer.mask || (b.ownsMask && v.layer.mask==b.blank));
+    }
     BOOL isRound=C27OptionRound(v), isCapsule=!isRound && C27OptionCapsuleSlider(v);
     if (expanded && C27ExpandedOptionShape(v)) isCapsule=YES;
     if (!lease.owner || !C27OptionRootAttached(lease.root,lease.owner) ||
@@ -115,8 +148,10 @@ static BOOL C27OptionEligible(C27OptionColorLease *lease) {
     BOOL clearBase=expanded && (!v.backgroundColor || CGColorGetAlpha(v.backgroundColor.CGColor)<=0.01) &&
         (C27GlassIs(v,"CCUIRoundButton") || (isRound && [v isKindOfClass:UIControl.class]) ||
          (C27OptionCapsuleSlider(v) && [v isKindOfClass:UIControl.class]));
-    return (C27SliderDarkBase(v) || owned || clearBase) && !v.layer.mask && !v.layer.contents &&
-        !v.layer.filters.count && !v.layer.compositingFilter;
+    // An inside plate inherits the button's native circle and never writes its mask.
+    BOOL maskedButton=expanded && C27GlassIs(v,"CCUIRoundButton") && !lease.material;
+    return (C27SliderDarkBase(v) || owned || clearBase) && (!v.layer.mask || maskedButton) &&
+        !v.layer.contents && !v.layer.filters.count && !v.layer.compositingFilter;
 }
 static void C27OptionRelease(C27OptionColorLease *lease) {
     if (!lease) return;
@@ -153,6 +188,8 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
     if (!lease) { lease=[C27OptionColorLease new]; lease.surface=v; }
     lease.owner=owner; lease.root=root; lease.scope=scope; lease.material=material;
     lease.expanded=C27ExpandedOption(owner,v);
+    lease.roundOwner=(material && lease.expanded && C27GlassIs(v.superview,"CCUIRoundButton") &&
+        C27FiveObject(v.superview,sel_registerName("normalStateBackgroundView"))==v) ? (UIControl *)v.superview : nil;
     if (!C27OptionEligible(lease)) {
         C27OptionRelease(lease);
         // The generic walker must not immediately re-mask a selected material.
@@ -166,6 +203,8 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
     C27GlassBinding *b=objc_getAssociatedObject(v,&bindingKey);
     if (!b || ![seen containsObject:v]) { C27OptionRelease(lease); return; }
     lease.binding=b;
+    b.expandedOptionOwner=lease.expanded ? owner : nil;
+    if (lease.expanded && b.glass.glassBackdropSuspended) b.glass.glassBackdropSuspended=NO;
     objc_setAssociatedObject(v,&c27OptionColorKey,lease,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [current addObject:v];
     // Install once per binding, not once per refresh. The lease holds only weak
@@ -194,6 +233,29 @@ static void C27OptionPlate(UIView *v,UIView *owner,UIView *root,UIView *scope,BO
         if (v.subviews.firstObject!=b.glass) [v sendSubviewToBack:b.glass];
     }
 }
+// Bind the actual button, never the wider button+label container. Prefer the
+// normal paint slot so the native black disc cannot cover a clear child.
+static BOOL C27BindExpandedRound(UIView *node,UIView *owner,UIView *root,UIView *scope,
+                                 NSMutableSet<UIView *> *seen,NSMutableSet<UIView *> *current) {
+    UIView *button=C27GlassIs(node,"CCUILabeledRoundButton") ? C27FiveObject(node,sel_registerName("buttonView")) : node;
+    if (!C27GlassIs(button,"CCUIRoundButton") || !C27SliderWithin(button,root) ||
+        !C27ExpandedOption(owner,button) || !C27ExpandedOptionShape(button)) return NO;
+    UIView *bg=C27FiveObject(button,sel_registerName("normalStateBackgroundView"));
+    BOOL slot=[bg isKindOfClass:UIView.class] && bg.superview==button && !bg.hidden && bg.alpha>0.01 &&
+        ![bg isKindOfClass:UIControl.class] && ![bg isKindOfClass:UILabel.class] &&
+        !bg.gestureRecognizers.count && !bg.isAccessibilityElement && C27GlassFiniteRect(bg.bounds) &&
+        fabs(bg.bounds.size.width-bg.bounds.size.height)<=2 && fabs(bg.bounds.size.width-button.bounds.size.width)<=4;
+    UIView *target=slot ? bg : button;
+    UIView *unused=slot ? button : bg;
+    if ([unused isKindOfClass:UIView.class]) {
+        C27OptionColorLease *old=objc_getAssociatedObject(unused,&c27OptionColorKey);
+        if (old && old.owner==owner) C27OptionRelease(old);
+    }
+    if (![seen containsObject:target]) C27OptionPlate(target,owner,root,scope,slot,seen,current);
+    else if (objc_getAssociatedObject(target,&c27OptionColorKey)) [current addObject:target];
+    [seen addObject:button];
+    return YES;
+}
 static void C27GlassWalkOptions(UIView *root,UIView *owner,UIView *scope,NSMutableSet<UIView *> *seen,
                                 NSMutableSet<UIView *> *current) {
     if (!C27GlassVisibleInModule(root,scope)) return;
@@ -203,13 +265,25 @@ static void C27GlassWalkOptions(UIView *root,UIView *owner,UIView *scope,NSMutab
         UIView *v=todo.lastObject;[todo removeLastObject];
         if (!C27GlassVisibleInModule(v,scope) || [v isKindOfClass:C27GlassView.class] ||
             [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class]) continue;
+        if ([seen containsObject:v]) {
+            C27OptionColorLease *known=objc_getAssociatedObject(v,&c27OptionColorKey);
+            if (known.owner==owner) [current addObject:v];
+            continue;
+        }
+        if ((C27GlassIs(v,"CCUILabeledRoundButton") || C27GlassIs(v,"CCUIRoundButton")) &&
+            C27BindExpandedRound(v,owner,root,scope,seen,current)) continue;
         if (C27GlassSliderView(v) || C27GlassIs(v,"MRUContinuousSliderView")) {
-            // Some side rails expose a clear control and only a fill, no material.
             if (C27GlassIs(owner,"C27BrightnessView") && v!=C27GlassIvar(owner,"_slider") &&
-                C27ExpandedOption(owner,v) && C27OptionCapsuleSlider(v)) {
+                C27ExpandedOption(owner,v)) {
                 C27SliderTrack(v,scope,seen);
                 C27SliderSelection *s=objc_getAssociatedObject(v,&c27SliderSelectionKey);
-                if (!s.binding) C27OptionPlate(v,owner,root,scope,NO,seen,current);
+                C27GlassBinding *track=s.binding;
+                if (track && track.sliderOwner==v) {
+                    track.expandedOptionOwner=owner;
+                    track.glass.glassBackdropSuspended=NO;
+                } else if (C27OptionCapsuleSlider(v)) {
+                    C27OptionPlate(v,owner,root,scope,NO,seen,current);
+                }
                 continue;
             }
             C27SliderTrack(v,scope,seen); continue; // never walk fill/glyphs
@@ -279,17 +353,44 @@ static void C27GlassVisitBrightnessOptions(UIView *owner,UIView *scope,NSMutable
     BOOL hasHolder=C27GlassIs(holder,"C27BackgroundHolder") &&
         ([holder isDescendantOfView:owner] ||
          (shellRoot && [holder isDescendantOfView:shellRoot] && !holder.hidden && holder.alpha>0.01));
-    if (!previous.count && !loadedContents[0] && !loadedContents[1] && !hasHolder) return;
+    BOOL brightness=C27GlassIs(owner,"C27BrightnessView");
+    if (!brightness && !previous.count && !loadedContents[0] && !loadedContents[1] && !hasHolder) return;
     NSMutableSet<UIView *> *current=[NSMutableSet set];
-    for (NSUInteger i=0;i<2;i++) {
-        UIView *content=loadedContents[i];
+    if (brightness && loadedContents[0] && C27ExpandedOption(owner,loadedContents[0])) {
+        // DisplayModule is already loaded; take the named buttons before any
+        // optional siblings. Do not ask a controller to load its view.
+        id background=C27GlassIvar(owner,"_background");
+        const char *names[]={"styleModeButton","nightShiftButton","trueToneButton"};
+        for (NSUInteger i=0;i<3;i++) {
+            UIViewController *vc=C27FiveObject(background,sel_registerName(names[i]));
+            if (![vc isKindOfClass:UIViewController.class] || !vc.viewIfLoaded) continue;
+            UIView *node=C27FiveObject(vc,sel_registerName("buttonContainer"));
+            if (C27SliderWithin(node,loadedContents[0]))
+                C27BindExpandedRound(node,owner,loadedContents[0],loadedContents[0],seen,current);
+        }
+    }
+    // The holder may contain the controller, and both may be direct siblings
+    // of the primary rail. Walk only the outermost of these *local* roots once.
+    UIView *roots[]={loadedContents[0],loadedContents[1],hasHolder ? holder : nil};
+    for (NSUInteger i=0;i<3;i++) {
+        UIView *content=roots[i];
         if (!content) continue;
+        BOOL nested=NO;
+        for (NSUInteger k=0;k<3;k++) {
+            if (k==i || !roots[k]) continue;
+            if (content==roots[k] ? k<i : [content isDescendantOfView:roots[k]]) { nested=YES; break; }
+        }
+        if (nested) continue;
         UIView *effScope=[content isDescendantOfView:scope] ? scope : content;
         C27GlassWalkOptions(content,owner,effScope,seen,current);
     }
-    if (hasHolder) {
-        UIView *effScope=[holder isDescendantOfView:scope] ? scope : holder;
-        C27GlassWalkOptions(holder,owner,effScope,seen,current);
+    if (brightness) {
+        UIView *primary=C27GlassIvar(owner,"_slider");
+        for (UIView *sub in [owner.subviews copy]) {
+            if (sub==primary || [sub isKindOfClass:C27GlassView.class] || [seen containsObject:sub]) continue;
+            if (sub==roots[0] || sub==roots[1] || sub==roots[2]) continue;
+            C27GlassWalkOptions(sub,owner,[sub isDescendantOfView:scope] ? scope : owner,seen,current);
+        }
     }
     // The host intentionally retains unseen attached bindings during reparenting.
     // Reconcile OUR previous local anchors explicitly, including replaced/unloaded

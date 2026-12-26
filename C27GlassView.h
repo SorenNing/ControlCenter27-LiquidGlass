@@ -55,6 +55,8 @@ API_AVAILABLE(ios(13.0))
 @property(nonatomic, readonly) BOOL ready;
 /** Called on the main thread when rendering becomes ready or is revoked. */
 @property(nonatomic, copy, nullable) void (^readinessChanged)(C27GlassView *view);
+/** The live control-center material, not a window snapshot. Nil ends this session. */
++ (void)syncSceneBeforeMaterial:(nullable UIView *)background;
 /** Release unused global raster cache entries under memory pressure. */
 + (void)trimMemoryCaches;
 /** Sync underlying CABackdropLayer enabled state with visibility and opacity. */

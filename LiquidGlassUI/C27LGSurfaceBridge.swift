@@ -10,6 +10,11 @@ final class C27LGSurfaceBridge: NSObject {
         LUI27Config.shared.defaultAppearanceMode = 0 // Auto
     }
 
+    @objc(syncSceneBeforeMaterial:)
+    static func syncSceneBeforeMaterial(_ background: UIView?) {
+        LGBackboardUIBridge.shared.syncScene(before: background)
+    }
+
     @objc(createSurfaceWithOnPresent:)
     static func createSurface(onPresent: @escaping () -> Void) -> UIView {
         configureClearDefault()

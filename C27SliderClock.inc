@@ -117,10 +117,6 @@ static inline BOOL C27ClockLayerMaybeWatched(CALayer *layer) {
 static C27SliderNativeClock *C27SliderClockForLayer(CALayer *layer) {
     return objc_getAssociatedObject(layer,&c27SliderNativeClockKey);
 }
-static BOOL C27SliderClockIsAnimating(C27GlassBinding *binding) {
-    C27SliderNativeClock *clock=binding.sliderClock;
-    return clock && (clock.mirroredKeys.count || clock.blockedKeys.count || clock.blockedUnnamed);
-}
 static BOOL C27SliderClockHasGeometry(CALayer *layer) {
     for (NSString *key in layer.animationKeys)
         if (C27GlassGeometryAnimation([layer animationForKey:key])) return YES;

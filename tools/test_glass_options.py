@@ -95,6 +95,27 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('[v sendSubviewToBack:b.glass]', SOURCE)
 
 
+    def test_expansion_completion_cannot_sweep_rails(self):
+        completion=HOST.split('280 * NSEC_PER_MSEC',1)[1].split('C27GlassUpdateBackdropSuspension(live);',1)[0]
+        self.assertIn('c27SuspendBackgroundDuringExpand = YES',completion)
+        self.assertNotIn('C27GlassVisitBrightnessOptions(',completion)
+        self.assertIn('track.expandedOptionOwner=owner',SOURCE)
+        self.assertIn('attachedOption || b.module == exp',HOST)
+        visit=SOURCE.split('static void C27GlassVisitBrightnessOptions(',1)[1]
+        self.assertLess(visit.index('C27GlassWalkOptions(sub,owner,'),visit.index('for (UIView *v in previous.allObjects)'))
+        self.assertNotIn('C27GlassWalkOptions(sub,view,scope,seen,extra)',HOST)
+
+    def test_mic_independent_of_card_and_selected_paint(self):
+        panels=(ROOT/'C27GlassPanels.inc').read_text()
+        self.assertIn('RPControlCenterMenuModuleViewController',SOURCE)
+        self.assertLess(panels.index('C27VisitRecordingButtons(vc,host,seen);'),panels.index('if (!leaf) return;'))
+        for anchor in ('buttonView','normalStateBackgroundView','!button.selected','buttonContainer'):
+            self.assertIn(anchor,SOURCE)
+        self.assertNotIn('selectedStateBackgroundView',SOURCE)
+        self.assertIn('!labelLayoutInstalled && C27HookCanInstall',HOST)
+        self.assertEqual(HOST.count('MSHookMessageEx(labelClass,'),1)
+
+
 class LeaseModel:
     """Explicit reference oracle for compare/restore, not execution of ObjC."""
     def __init__(self):
