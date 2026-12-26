@@ -1170,8 +1170,6 @@ void C27GlassRefreshModules(id shell) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         C27GlassEnsureShellBackdrop(shell);
-        UIView *material=C27GlassIvar(shell,"_background");
-        [C27GlassView syncSceneBeforeMaterial:C27GlassIsMaterial(material) ? material : nil];
         NSMutableSet<UIView *> *seen=[NSMutableSet set];
         NSMutableArray *modules=[list mutableCopy];
         id expanded=C27GlassIvar(shell,"_expandedModule");
@@ -1270,7 +1268,6 @@ void C27GlassEndPresentation(void) {
         if (C27FiveIsPresented()) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         for (C27GlassBinding *b in bindings.allObjects) C27GlassDetach(b);
-        [C27GlassView syncSceneBeforeMaterial:nil];
         c27RecordingMenu=nil;
         for (C27GlassSuppression *s in suppressions.allObjects) [s restore];
         [suppressions removeAllObjects];

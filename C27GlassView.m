@@ -5,7 +5,6 @@
 
 @interface C27LGSurfaceBridge : NSObject
 + (void)configureClearDefault;
-+ (void)syncSceneBeforeMaterial:(nullable UIView *)background;
 + (UIView *)createSurfaceWithOnPresent:(void (^)(void))onPresent;
 + (void)updateSurface:(UIView *)view
                bounds:(CGRect)bounds
@@ -277,11 +276,8 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
         CALayer *bd = backdrops[i];
         CAAnimation *bdSize = C27SliderMapAnimation(animation, C27SliderAnimationBounds, pad, 0, source, &supported);
         if (!supported) return NO;
-        // The inner sampling layer lives in the clipped viewport's local space.
-        // Its center must follow size only; the parent already tracks the origin.
-        BOOL localCenter = inside || bd.superlayer != _surface.layer;
         CAAnimation *bdCenter = C27SliderMapAnimation(animation,
-            localCenter ? C27SliderAnimationZeroCenter : C27SliderAnimationCenter, 0, 0, source, &supported);
+            inside ? C27SliderAnimationZeroCenter : C27SliderAnimationCenter, 0, 0, source, &supported);
         if (!supported) return NO;
         CAAnimation *bdRadius = C27SliderMapAnimation(animation,
             capsuleRadius ? C27SliderAnimationCapsuleRadius : C27SliderAnimationRadius,
@@ -368,10 +364,6 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
 
 - (void)settleTransitionRimEarly {
     // liquid-glass-base renders live at 120Hz via Metal/backboardd with no transition sprite swap.
-}
-
-+ (void)syncSceneBeforeMaterial:(UIView *)background {
-    [C27LGSurfaceBridge syncSceneBeforeMaterial:background];
 }
 
 + (void)trimMemoryCaches {

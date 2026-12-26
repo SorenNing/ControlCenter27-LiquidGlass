@@ -105,12 +105,23 @@ assert 'MRUVolumeSlider' in host
 assert '!background.hidden' in slider_inc
 assert 'C27ClockLayerMaybeWatched' in (ROOT / 'C27SliderClock.inc').read_text()
 surface = (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text()
-assert 'C27GlassSetBackdropPaused' in host and 'syncSceneBeforeMaterial:' in host
-assert 'C27GlassQueueCoalescedRefresh' in host
-assert 'syncSceneBeforeMaterial:nil' in host
-assert 'setCaptureOnly:' in surface and 'insertSublayer(source, below: bg.layer)' in surface
-assert 'viewport.masksToBounds = scene != nil' in surface
+assert 'C27GlassSetBackdropPaused' in host and 'C27GlassQueueCoalescedRefresh' in host
+# Use the already blurred scene. Keep the sampling margin out of the visible
+# glass size: no shared underlay and no intermediate clipping viewport.
+view = (ROOT / 'C27GlassView.m').read_text()
+bridge = (ROOT / 'LiquidGlassUI/C27LGSurfaceBridge.swift').read_text()
+for token in ('syncSceneBeforeMaterial', 'captureOnly', 'setCaptureOnly:', 'unfilteredGroup', 'ClearViewport', 'sceneUnder'):
+    assert token not in (host + view + bridge + surface), token
+assert 'let gName = bridge.allocateGroupName()' in surface
+assert 'layer.insertSublayer(backdrop, at: UInt32(nativeUnits.count))' in surface
+assert 'unit.backdropLayer.frame = shape.frame.insetBy(dx: -pad, dy: -pad)' in surface
+assert 'unit.backdropLayer.cornerRadius = shape.radius + pad' in surface
 assert 'C27GlassGrid.L0' not in host and 'setDisablesOccludedBackdropBlurs:' not in surface
+# Clear's additional sample blur is independent of the fullscreen recipes below.
+native = (ROOT / 'LiquidGlassBackboard/LGBackboardClearRenderer.mm').read_text()
+fallback = (ROOT / 'LiquidGlassUI/LiquidGlassEngine.swift').read_text()
+assert native.count('r[LG_BLUR] = 0.60f;') == 1
+assert 'r[Int(LG_BLUR)] = 0.60' in fallback.split('static func makeClear(', 1)[1].split('static func makeLifted(', 1)[0]
 assert 'C27SetGaussianBackdropEnabled' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert '@0.25' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert 'valueIndicatorClippingView' in inc

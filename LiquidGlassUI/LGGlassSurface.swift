@@ -119,64 +119,6 @@ final class LGBackboardUIBridge {
         return layer
     }
 
-    // An unfiltered source at a fixed depth, before the shell's MTMaterialView.
-    // It never draws and never crosses a window. Do not regroup grid cells as
-    // they move, or disable occluded blurs during a pull-down transition.
-    private weak var sceneWindow: UIWindow?
-    private weak var sceneMaterial: UIView?
-    private var sceneUnder: CALayer?
-    private var sceneName: String?
-
-    func syncScene(before background: UIView?) {
-        guard let bg = background, let win = bg.window, let parent = bg.layer.superlayer,
-              !parent.bounds.isEmpty, !parent.bounds.isInfinite, isAvailable else {
-            sceneUnder?.removeFromSuperlayer()
-            sceneUnder = nil
-            sceneWindow = nil
-            sceneMaterial = nil
-            sceneName = nil
-            return
-        }
-        if sceneWindow !== win || sceneUnder == nil {
-            sceneUnder?.removeFromSuperlayer()
-            sceneUnder = nil
-            sceneName = nil
-            let name = allocateGroupName() + ".beforeMaterial"
-            guard let source = makeBackdropLayer(groupName: name),
-                  source.responds(to: NSSelectorFromString("setCaptureOnly:")),
-                  source.responds(to: NSSelectorFromString("captureOnly")),
-                  source.responds(to: NSSelectorFromString("setGroupName:")),
-                  source.responds(to: NSSelectorFromString("setGroupNamespace:")) else { return }
-            source.setValue(NSNumber(value: true), forKey: "captureOnly")
-            guard (source.value(forKey: "captureOnly") as? NSNumber)?.boolValue == true else { return }
-            source.name = "C27.SceneBeforeMaterial"
-            source.filters = nil
-            source.isOpaque = false
-            source.contentsScale = win.screen.scale
-            sceneName = name
-            sceneUnder = source
-            sceneWindow = win
-        }
-        guard let source = sceneUnder else { return }
-        if source.frame != parent.bounds { source.frame = parent.bounds }
-        if source.zPosition != bg.layer.zPosition { source.zPosition = bg.layer.zPosition }
-        var needsPlacement = source.superlayer !== parent || sceneMaterial !== bg
-        if !needsPlacement, let siblings = parent.sublayers,
-           let index = siblings.firstIndex(where: { $0 === bg.layer }) {
-            needsPlacement = index == 0 || siblings[index - 1] !== source
-        }
-        if needsPlacement {
-            parent.insertSublayer(source, below: bg.layer)
-            sceneMaterial = bg
-        }
-    }
-
-    func unfilteredGroup(in window: UIWindow) -> String? {
-        guard window === sceneWindow, let bg = sceneMaterial, bg.window === window,
-              let parent = bg.layer.superlayer, sceneUnder?.superlayer === parent else { return nil }
-        return sceneName
-    }
-
     func filterName(isRegular: Bool, isDark: Bool, scale: CGFloat, radiusPt: CGFloat, isCapsule: Bool) -> String {
         let rIdx: Int
         if isCapsule || radiusPt < 0 {
@@ -341,34 +283,14 @@ final class LGGlassSurface: UIView {
     // MARK: - Native Backboardd Layers (Primary Zero-Copy 120Hz Path — 100% Pure Upstream Shader, Zero Fake Shadow)
     private static let nativeBackboardPadPt: CGFloat = 15.0 // Exact upstream recipe.ts outset(regular) = ceil(4*1.7 + 8) = 15pt
     private struct NativeGlassUnit {
-        let viewport: CALayer
         let backdropLayer: CALayer
         let groupName: String
-        var scene: String? = nil
         var lastFilterName: String = ""
         var lastFrame: CGRect = .zero
         var lastRadius: CGFloat = -999
         var lastRegular: Bool = true
         var lastDark: Bool = false
-        var lastScale: CGFloat = 0
-        var lastCapsule = false
-        var lastProbe = false
     }
-    // Geometry changes must still be synchronized while a CA animation runs.
-    // Reusing this key skips *configuration*, never the compositor's live input.
-    private struct NativeKey: Equatable {
-        let bounds: CGRect
-        let radius: CGFloat
-        let stretch: CGPoint
-        let offset: CGPoint
-        let scale: CGFloat
-        let dark: Bool
-        let regular: Bool
-        let probe: Bool
-        let scene: String?
-        let suspended: Bool
-    }
-    private var lastNativeKey: NativeKey?
     private var nativeUnits: [NativeGlassUnit] = []
     private(set) var isUsingNativeBackboard: Bool = false
     var nativeBackdropSuspended: Bool = false {
@@ -379,7 +301,7 @@ final class LGGlassSurface: UIView {
         }
     }
     var nativeBackdropLayers: [CALayer] {
-        nativeUnits.flatMap { [$0.viewport, $0.backdropLayer] }
+        nativeUnits.map { $0.backdropLayer }
     }
     var nativePadPt: CGFloat { Self.nativeBackboardPadPt }
 
@@ -393,24 +315,10 @@ final class LGGlassSurface: UIView {
     }
 
     // MARK: - Metal Path (Used for active finger-drag Lens chromatic dispersion, or Safe-Mode fallback)
-    private var fallbackMetalLayer: CAMetalLayer?
-    private var metalLayer: CAMetalLayer {
-        if let existing = fallbackMetalLayer { return existing }
-        let metal = CAMetalLayer()
-        metal.pixelFormat = .bgra8Unorm
-        metal.framebufferOnly = false
-        metal.isOpaque = false
-        metal.presentsWithTransaction = false
-        metal.isHidden = true
-        metal.device = LGMetalContext.shared?.device
-        metal.contentsScale = window?.screen.scale ?? UIScreen.main.scale
-        layer.addSublayer(metal)
-        fallbackMetalLayer = metal
-        return metal
-    }
-    private lazy var bridge = LGRendererBridge()
-    private lazy var backdropCapturer = LGTextureCapturer()
-    private lazy var contentCapturer = LGTextureCapturer()
+    private let metalLayer = CAMetalLayer()
+    private let bridge = LGRendererBridge()
+    private let backdropCapturer = LGTextureCapturer()
+    private let contentCapturer = LGTextureCapturer()
 
     private var cachedBackdrop: MTLTexture?
     private var cachedContent: MTLTexture?
@@ -480,8 +388,9 @@ final class LGGlassSurface: UIView {
         guard window != nil, !bounds.isEmpty else {
             return false
         }
-        if allowZeroAlphaPrewarm { return true }
-        guard !isHidden, alpha > 0.005, layer.opacity > 0.005 else { return false }
+        if !allowZeroAlphaPrewarm {
+            guard !isHidden, alpha > 0.005, layer.opacity > 0.005 else { return false }
+        }
         var cur = superview
         var steps = 0
         while let v = cur, steps < 12 {
@@ -501,8 +410,15 @@ final class LGGlassSurface: UIView {
         isOpaque = false
         isUserInteractionEnabled = false
 
-        // Creating even a hidden CAMetalLayer eagerly initialized the fallback
-        // device and pipelines during the first control-center pull.
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = false
+        metalLayer.isOpaque = false
+        metalLayer.presentsWithTransaction = false
+        metalLayer.isHidden = true
+        if let device = LGMetalContext.shared?.device {
+            metalLayer.device = device
+        }
+        layer.addSublayer(metalLayer)
         Self.activeSurfaces.add(self)
     }
 
@@ -513,11 +429,11 @@ final class LGGlassSurface: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if let scale = window?.screen.scale {
-            fallbackMetalLayer?.contentsScale = scale
+            metalLayer.contentsScale = scale
             if !bounds.isEmpty {
                 renderFrame(forceCapture: true)
             }
-            if autoLiveBackdrop && !isUsingNativeBackboard && (isLens || !LGBackboardUIBridge.shared.isAvailable) {
+            if autoLiveBackdrop && !isUsingNativeBackboard {
                 LGGlobalBackdropLoop.shared.notifyScrollOrMotion(duration: 0.50)
             }
         } else {
@@ -576,15 +492,13 @@ final class LGGlassSurface: UIView {
         outputTexture = nil
         lastRenderedSignature = 0
         hasPresentedOnce = false
-        lastNativeKey = nil
     }
 
     func invalidateBackdrop() {
         lastCaptureTime = 0
         lastRenderedSignature = 0
-        lastNativeKey = nil
         if isUsingNativeBackboard {
-            renderFrame(forceCapture: true)
+            renderNativeBackboard()
             return
         }
         if useSharedWindowBackdrop {
@@ -609,10 +523,9 @@ final class LGGlassSurface: UIView {
 
     private func teardownNativeUnits() {
         for u in nativeUnits {
-            u.viewport.removeFromSuperlayer()
+            u.backdropLayer.removeFromSuperlayer()
         }
         nativeUnits.removeAll()
-        lastNativeKey = nil
         isUsingNativeBackboard = false
     }
 
@@ -620,7 +533,7 @@ final class LGGlassSurface: UIView {
         let bridge = LGBackboardUIBridge.shared
         while nativeUnits.count > count {
             let removed = nativeUnits.removeLast()
-            removed.viewport.removeFromSuperlayer()
+            removed.backdropLayer.removeFromSuperlayer()
         }
         while nativeUnits.count < count {
             let gName = bridge.allocateGroupName()
@@ -628,15 +541,8 @@ final class LGGlassSurface: UIView {
                 teardownNativeUnits()
                 return false
             }
-            let viewport = CALayer()
-            viewport.name = "C27.ClearViewport"
-            viewport.allowsEdgeAntialiasing = true
-            viewport.addSublayer(backdrop)
-            layer.insertSublayer(viewport, at: UInt32(nativeUnits.count))
-            if nativeBackdropSuspended && backdrop.responds(to: NSSelectorFromString("setEnabled:")) {
-                backdrop.setValue(NSNumber(value: false), forKey: "enabled")
-            }
-            nativeUnits.append(NativeGlassUnit(viewport: viewport, backdropLayer: backdrop, groupName: gName))
+            layer.insertSublayer(backdrop, at: UInt32(nativeUnits.count))
+            nativeUnits.append(NativeGlassUnit(backdropLayer: backdrop, groupName: gName))
         }
         return true
     }
@@ -652,15 +558,6 @@ final class LGGlassSurface: UIView {
             onToneChanged?(isDark)
         }
         let isRegular = (LUI27Config.shared.materialMode(for: featureModule) == 0)
-        let bb = LGBackboardUIBridge.shared
-        let scene = isRegular ? nil : bb.unfilteredGroup(in: win)
-        let key = NativeKey(bounds: bounds, radius: cornerRadiusValue, stretch: stretchScale,
-                            offset: shapeOffset, scale: scale, dark: isDark, regular: isRegular,
-                            probe: bb.needsProbeRadius, scene: scene, suspended: nativeBackdropSuspended)
-        if mergeShapes.isEmpty, hasPresentedOnce, isUsingNativeBackboard, lastNativeKey == key,
-           nativeUnits.count == 1, nativeUnits[0].viewport.superlayer === layer,
-           nativeUnits[0].backdropLayer.superlayer === nativeUnits[0].viewport { return }
-        lastNativeKey = nil
 
         var targetShapes: [(frame: CGRect, radius: CGFloat, isCapsule: Bool)] = []
         if !mergeShapes.isEmpty {
@@ -690,69 +587,49 @@ final class LGGlassSurface: UIView {
             targetShapes.append((rect, rad, isCap))
         }
 
+        guard ensureNativeUnitCount(targetShapes.count) else { return }
+        isUsingNativeBackboard = true
+        if !metalLayer.isHidden {
+            metalLayer.isHidden = true
+        }
+
+        let bb = LGBackboardUIBridge.shared
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        guard ensureNativeUnitCount(targetShapes.count) else {
-            CATransaction.commit()
-            return
-        }
-        var installed = true
         for i in 0..<targetShapes.count {
             let shape = targetShapes[i]
+            let fName = bb.filterName(
+                isRegular: isRegular,
+                isDark: isDark,
+                scale: scale,
+                radiusPt: shape.radius,
+                isCapsule: shape.isCapsule
+            )
             let unit = nativeUnits[i]
-            let viewport = unit.viewport
-            let backdrop = unit.backdropLayer
-            if viewport.superlayer !== layer { layer.insertSublayer(viewport, at: UInt32(i)) }
-            if backdrop.superlayer !== viewport { viewport.addSublayer(backdrop) }
-            let sceneChanged = unit.scene != scene
-            let styleChanged = unit.lastRegular != isRegular || unit.lastDark != isDark ||
-                unit.lastScale != scale || unit.lastCapsule != shape.isCapsule || unit.lastProbe != key.probe
-            if styleChanged || unit.lastRadius != shape.radius || unit.lastFilterName.isEmpty {
-                let name = bb.filterName(isRegular: isRegular, isDark: isDark, scale: scale,
-                                         radiusPt: shape.radius, isCapsule: shape.isCapsule)
-                if unit.lastFilterName != name || unit.lastProbe != key.probe {
-                    guard let filter = bb.makeFilter(typeName: name) else {
-                        installed = false
-                        continue
-                    }
-                    backdrop.filters = [filter]
-                    nativeUnits[i].lastFilterName = name
-                }
-            }
-            if sceneChanged {
-                backdrop.setValue(scene ?? unit.groupName, forKey: "groupName")
-                nativeUnits[i].scene = scene
-            }
-            if sceneChanged || unit.lastFrame != shape.frame || unit.lastRadius != shape.radius || styleChanged {
-                // The backboard shader composites the *source* into its 15pt
-                // padding. Expose only the Clear contour plus its physical rim;
-                // otherwise each tile punches a sharp rectangle in the blur.
+            let frameChanged = (unit.lastFrame != shape.frame)
+            let radChanged = abs(unit.lastRadius - shape.radius) > 0.1
+            let matChanged = (unit.lastRegular != isRegular) || (unit.lastDark != isDark)
+
+            if frameChanged || radChanged || matChanged {
                 let pad = Self.nativeBackboardPadPt
-                let edgePixels: CGFloat = scale >= 2.5 ? 2.1 : 1.5
-                let rim = scene == nil ? pad : edgePixels / max(1, scale)
-                viewport.masksToBounds = scene != nil
-                viewport.cornerCurve = shape.isCapsule ? .circular : .continuous
-                viewport.frame = shape.frame.insetBy(dx: -rim, dy: -rim)
-                viewport.cornerRadius = shape.radius + rim
-                backdrop.frame = viewport.bounds.insetBy(dx: rim - pad, dy: rim - pad)
-                backdrop.cornerRadius = shape.radius + pad
+                unit.backdropLayer.frame = shape.frame.insetBy(dx: -pad, dy: -pad)
+                unit.backdropLayer.cornerRadius = shape.radius + pad
                 nativeUnits[i].lastFrame = shape.frame
                 nativeUnits[i].lastRadius = shape.radius
                 nativeUnits[i].lastRegular = isRegular
                 nativeUnits[i].lastDark = isDark
-                nativeUnits[i].lastScale = scale
-                nativeUnits[i].lastCapsule = shape.isCapsule
-                nativeUnits[i].lastProbe = key.probe
+            }
+
+            if unit.lastFilterName != fName {
+                if let filter = bb.makeFilter(typeName: fName) {
+                    unit.backdropLayer.filters = [filter]
+                    nativeUnits[i].lastFilterName = fName
+                }
+            }
+            if unit.backdropLayer.responds(to: NSSelectorFromString("setEnabled:")) {
+                unit.backdropLayer.setValue(NSNumber(value: !nativeBackdropSuspended), forKey: "enabled")
             }
         }
-        if !installed {
-            teardownNativeUnits()
-            CATransaction.commit()
-            return
-        }
-        isUsingNativeBackboard = true
-        if let metal = fallbackMetalLayer, !metal.isHidden { metal.isHidden = true }
-        if mergeShapes.isEmpty { lastNativeKey = key }
         CATransaction.commit()
 
         if !hasPresentedOnce {
@@ -824,11 +701,10 @@ final class LGGlassSurface: UIView {
     func renderFrame(forceCapture: Bool = false, inScrollFlow: Bool = false) {
         guard let win = window, isEffectivelyVisible else { return }
 
-        // Cache native layer configuration only, never image content or animation time.
+        // Primary path: Zero-Copy Native Backboardd 120Hz Glass for ALL non-lens surfaces!
         if !isLens && LGBackboardUIBridge.shared.isAvailable {
-            if forceCapture { lastNativeKey = nil }
             renderNativeBackboard()
-            if isUsingNativeBackboard { return }
+            return
         }
 
         // Lens path (active finger drag) or Safe-Mode fallback

@@ -150,7 +150,7 @@ struct LGRecipeBuilder {
         r[Int(LG_OUTER_AMOUNT)] = 0.2 * side
         r[Int(LG_OUTER_HEIGHT)] = 0.125 * side
 
-        r[Int(LG_BLUR)] = 0.75
+        r[Int(LG_BLUR)] = 0.60
         r[Int(LG_BLUR_DEPTH)] = -side / 2.0
         r[Int(LG_BLUR_AT_0)] = 1.0
         r[Int(LG_BLUR_AT_1)] = 0.5
