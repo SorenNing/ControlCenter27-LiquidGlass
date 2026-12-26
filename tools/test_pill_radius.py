@@ -170,7 +170,7 @@ for fname, expected_scale, expected_bias in (('c27LightBackdrop.materialrecipe',
     base = recipe['baseMaterial']
     assert 'tinting' not in base
     mf = base['materialFiltering']
-    assert abs(mf['blurRadius'] - 10.0) < 1e-9
+    assert abs(mf['blurRadius'] - 8.0) < 1e-9
     assert abs(mf['zoom'] - 0.01) < 1e-9
     assert 'brightness' not in mf and 'luminanceValues' not in mf
     cm = mf['colorMatrix']

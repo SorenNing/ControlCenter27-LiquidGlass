@@ -1,9 +1,9 @@
 // Redirect CC27's fullscreen backdrop recipe from @"modulesBackground" (which
 // collides with iOS CoreMaterial.framework's built-in global cache) to separate
 // light/dark unique recipes inside CC27's Materials.bundle:
-// - Light mode: @"c27LightBackdrop" (blurRadius 10, colorMatrix 0.44x)
-// - Dark mode:  @"c27DarkBackdrop"  (blurRadius 10, colorMatrix 0.26x + 0.14)
-// The Clear source is placed below this material, not after its color matrix.
+// - Light mode: @"c27LightBackdrop" (blurRadius 8, colorMatrix 0.44x)
+// - Dark mode:  @"c27DarkBackdrop"  (blurRadius 8, colorMatrix 0.26x + 0.14)
+// Clear samples this composited material; its own sample radius is separate.
 // Zero overlay/tint view; uses native MTMaterialView weighting and live switches
 // on light/dark appearance changes without respring.
 static NSString *const kC27LightBackdropRecipe = @"c27LightBackdrop";
