@@ -96,9 +96,12 @@ class SourceContracts(unittest.TestCase):
 
 
     def test_expansion_completion_cannot_sweep_rails(self):
-        completion=HOST.split('280 * NSEC_PER_MSEC',1)[1].split('C27GlassUpdateBackdropSuspension(live);',1)[0]
-        self.assertIn('c27SuspendBackgroundDuringExpand = YES',completion)
-        self.assertNotIn('C27GlassVisitBrightnessOptions(',completion)
+        expand=HOST.split('static void C27GlassExpand(',1)[1].split('// Native CAAnimation clock coupling',1)[0]
+        self.assertIn('c27SuspendBackgroundDuringExpand = YES',expand)
+        self.assertLess(expand.index('c27SuspendBackgroundDuringExpand = YES'),expand.rindex('expandOriginal)(shell,cmd,module)'))
+        self.assertIn('C27GlassUpdateBackdropSuspension(shell);',expand)
+        self.assertNotIn('280 * NSEC_PER_MSEC',expand)
+        self.assertNotIn('C27GlassVisitBrightnessOptions(',expand)
         self.assertIn('track.expandedOptionOwner=owner',SOURCE)
         self.assertIn('attachedOption || b.module == exp',HOST)
         visit=SOURCE.split('static void C27GlassVisitBrightnessOptions(',1)[1]

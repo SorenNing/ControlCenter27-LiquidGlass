@@ -262,8 +262,13 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     LGBackboardRenderRequest req{};
     req.widthPx = (float)dstRect.width;
     req.heightPx = (float)dstRect.height;
-    req.fullWidthPx = req.widthPx;
-    req.fullHeightPx = req.heightPx;
+    // QuartzCore may give this pass only the visible destination slice when
+    // a padded glass plate crosses the screen/scroll clip. Preserve the full
+    // destination texture as the rounded-rect geometry; widthPx/heightPx remain
+    // the visible viewport rendered at its origin. Otherwise the SDF is rebuilt
+    // from the clipped height and the capsule collapses into a narrow strip.
+    req.fullWidthPx = (float)dstW;
+    req.fullHeightPx = (float)dstH;
     req.clipOffsetX = 0.0f;
     req.clipOffsetY = 0.0f;
     req.cornerRadiusPt = CC27LGSlotRadius(route.slot);
