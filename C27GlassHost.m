@@ -1551,12 +1551,10 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
     if (C27GlassIs(expContent, "C27NowPlayingView")) C27MediaClockAttach(expContent);
     if (expandOriginal) ((void(*)(id,SEL,id))expandOriginal)(shell,cmd,module);
     if (shell!=C27FiveLiveShell() || session!=C27FivePresentationGeneration() || expandEpoch!=c27ExpandSuspendEpoch) return;
-    // Disable covered grid plates in this same CA transaction, before the
-    // first expanded frame can sample their glass through the foreground plate.
-    c27SuspendBackgroundDuringExpand=YES;
-    C27GlassUpdateBackdropSuspension(shell);
     C27ExpInstallHearingHooksIfNeeded();
     C27GlassRefreshSingleModule(shell, module);
+    // The module refresh above installs/retains its expanded rail bindings and
+    // performs suspension only after expanded ownership has been resolved.
     // Only schedule delayed Hearing card rescans when expanding non-slider/non-media
     // modules (Hearing lazily constructs HACCShortcutViewController after expand).
     if (!C27GlassIs(expContent, "C27BrightnessView") &&

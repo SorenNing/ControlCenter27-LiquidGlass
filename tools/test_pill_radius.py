@@ -126,10 +126,12 @@ assert 'setIgnoresScreenClip:' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').
 assert 'NSNumber(value: true)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
 host = (ROOT / 'C27GlassHost.m').read_text()
 backboard_main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
-assert 'req.fullWidthPx = (float)dstW;' in backboard_main
-assert 'req.fullHeightPx = (float)dstH;' in backboard_main
+assert 'req.fullWidthPx = req.widthPx;' in backboard_main
+assert 'req.fullHeightPx = req.heightPx;' in backboard_main
 assert 'req.widthPx = (float)dstRect.width;' in backboard_main
-assert 'c27SuspendBackgroundDuringExpand=YES;' in host
+assert 'req.fullWidthPx = (float)dstW;' not in backboard_main
+assert 'req.fullHeightPx = (float)dstH;' not in backboard_main
+assert 'c27SuspendBackgroundDuringExpand = YES;' in host
 assert 'After the background fade-out animation settles' not in host
 assert 'C27SeparateGridFade' not in host
 assert 'C27GlassUpdateBackdropSuspension' in host
