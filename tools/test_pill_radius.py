@@ -120,8 +120,17 @@ assert 'C27GlassGrid.L0' not in host and 'setDisablesOccludedBackdropBlurs:' not
 # Clear's additional sample blur is independent of the fullscreen recipes below.
 native = (ROOT / 'LiquidGlassBackboard/LGBackboardClearRenderer.mm').read_text()
 fallback = (ROOT / 'LiquidGlassUI/LiquidGlassEngine.swift').read_text()
-assert native.count('r[LG_BLUR] = 0.60f;') == 1
-assert 'r[Int(LG_BLUR)] = 0.60' in fallback.split('static func makeClear(', 1)[1].split('static func makeLifted(', 1)[0]
+assert native.count('r[LG_BLUR] = 0.18f;') == 1
+assert 'r[Int(LG_BLUR)] = 0.18' in fallback.split('static func makeClear(', 1)[1].split('static func makeLifted(', 1)[0]
+assert 'setIgnoresScreenClip:' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text()
+assert 'NSNumber(value: true)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
+host = (ROOT / 'C27GlassHost.m').read_text()
+assert 'C27SeparateGridFade(shell,module,expContent,NO)' in host
+assert 'C27SeparateGridFade(shell,collapsingModule,c27ClosingContent,YES)' in host
+assert 'C27ClearPeerFade();' in host
+fade = host.split('static BOOL C27FadeBackdropPeer(', 1)[1].split('static void C27SeparateGridFade(', 1)[0]
+assert 'native.autoreverses' in fade and 'layer.opacity=' not in fade
+assert 'C27GlassUpdateBackdropSuspension' in host
 assert 'C27SetGaussianBackdropEnabled' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert '@0.25' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert 'valueIndicatorClippingView' in inc

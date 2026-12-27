@@ -224,6 +224,7 @@ static BOOL C27MediaClockIsActive(C27GlassBinding *binding);
 static BOOL C27GlassShellIsScrolling(id shell);
 static void C27GlassRefreshSingleModule(id shell, id module);
 static BOOL c27CollapsingExpanded;
+static __weak UIView *c27ClosingModule, *c27ClosingContent;
 static BOOL c27SuspendBackgroundDuringExpand;
 static CGFloat c27LastScrollSuspendY = CGFLOAT_MAX;
 static NSUInteger c27ExpandSuspendEpoch;
@@ -1073,6 +1074,68 @@ static BOOL C27GlassVisitUptime(UIView *wrapper, UIView *content, NSMutableSet<U
     return YES;
 }
 
+// Fade only the grid behind a moving panel. Filtering the glass itself cannot
+// remove a white tile already in the composited backdrop. Never change model
+// opacity, native animation keys, view order, masks, or touch handling.
+static NSString *const C27PeerFadeKey=@"c27.transition.peerFade";
+static NSHashTable<CALayer *> *c27FadingPeers;
+static void C27ClearPeerFade(void) {
+    for (CALayer *layer in c27FadingPeers.allObjects)
+        [layer removeAnimationForKey:C27PeerFadeKey];
+    [c27FadingPeers removeAllObjects];
+}
+static BOOL C27FadeBackdropPeer(UIView *peer,BOOL closing) {
+    CALayer *layer=peer.layer;
+    if (!peer.window || peer.hidden || !layer || layer.speed<=0) return NO;
+    CALayer *live=layer.presentationLayer;
+    float from=live ? live.opacity : layer.opacity;
+    float to=layer.opacity;
+    // Only assist an actual native fade, not stationary peers or a failed open.
+    if (!live || !isfinite(from) || !isfinite(to) || from<0 || from>1 || to<0 || to>1) return NO;
+    if (closing ? (to<0.98f || from>=to-0.01f) : (to>0.02f || from<=to+0.01f)) return NO;
+    CAAnimation *native=[layer animationForKey:@"opacity"];
+    if (!native || native.autoreverses || native.repeatCount || native.repeatDuration ||
+        native.speed!=1 || native.timeOffset!=0) return NO;
+    CFTimeInterval now=[layer convertTime:CACurrentMediaTime() fromLayer:nil];
+    CFTimeInterval elapsed=native.beginTime>0 ? now-native.beginTime : 0;
+    CFTimeInterval duration=native.duration-elapsed;
+    if (!isfinite(duration) || elapsed<0 || duration<0.06 || duration>0.60) return NO;
+    // Match the live and model endpoints. No additive negative opacity and no
+    // model writes. Reverse from the current presentation, not a hard-coded 0/1.
+    CAKeyframeAnimation *gate=[CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    gate.values=closing ? @[@(from),@(from),@(to)] : @[@(from),@(to),@(to)];
+    gate.keyTimes=closing ? @[@0.0,@0.68,@1.0] : @[@0.0,@0.17,@1.0];
+    gate.duration=duration;
+    gate.removedOnCompletion=YES;
+    if (!c27FadingPeers) c27FadingPeers=[NSHashTable weakObjectsHashTable];
+    [c27FadingPeers addObject:layer];
+    [layer addAnimation:gate forKey:C27PeerFadeKey];
+    return YES;
+}
+static void C27SeparateGridFade(id shell,UIView *module,UIView *content,BOOL closing) {
+    if (!NSThread.isMainThread || shell!=C27FiveLiveShell()) return;
+    C27ClearPeerFade();
+    if (!UIView.areAnimationsEnabled || UIAccessibilityIsReduceMotionEnabled()) return;
+    UIScrollView *grid=C27GlassIvar(shell,"_scrollView");
+    if (![grid isKindOfClass:UIScrollView.class] || !grid.window || !C27GlassFiniteRect(grid.bounds)) return;
+    UIView *panel=C27GlassIvar(shell,"_expandedContainer");
+    BOOL separate=(!content || ![content isDescendantOfView:grid]) &&
+        (!module || ![module isDescendantOfView:grid]) &&
+        (![panel isKindOfClass:UIView.class] || ![panel isDescendantOfView:grid]);
+    if (separate && C27FadeBackdropPeer(grid,closing)) return;
+    // Some releases fade wrappers individually. Only the shell's known visible
+    // siblings qualify; no window walk, display link or per-frame discovery.
+    id peers=C27FiveObject(shell,sel_registerName("moduleViews"));
+    if (![peers isKindOfClass:NSArray.class]) return;
+    for (UIView *peer in peers) {
+        if (![peer isKindOfClass:UIView.class] || peer==module || peer==content ||
+            ![peer isDescendantOfView:grid] || (content && [content isDescendantOfView:peer]) ||
+            (module && [module isDescendantOfView:peer]) ||
+            !CGRectIntersectsRect(grid.bounds,[peer convertRect:peer.bounds toView:grid])) continue;
+        C27FadeBackdropPeer(peer,closing);
+    }
+}
+
 #include "C27GlassPanels.inc"
 #include "C27GlassEditHandle.inc"
 #include "C27GlassPillRadius.inc"
@@ -1097,7 +1160,9 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
         c27LastScrollSuspendY = scroll.contentOffset.y;
     }
     UIView *exp = C27GlassIvar(shell, "_expandedModule");
+    if (!exp && c27CollapsingExpanded) exp=c27ClosingModule;
     UIView *expContent = [exp isKindOfClass:UIView.class] ? C27FiveObject(exp, sel_registerName("contentView")) : nil;
+    if (!expContent && c27CollapsingExpanded && exp==c27ClosingModule) expContent=c27ClosingContent;
     UIView *expContainer = C27GlassIvar(shell, "_expandedContainer");
     BOOL suspendOccluded = c27SuspendBackgroundDuringExpand && !c27CollapsingExpanded &&
                            !finishingCollapse && [exp isKindOfClass:UIView.class];
@@ -1254,6 +1319,8 @@ void C27GlassRefreshModules(id shell) {
     }
 }
 void C27GlassEndPresentation(void) {
+    C27ClearPeerFade();
+    c27ClosingModule=nil; c27ClosingContent=nil;
     C27MediaStop();
     C27SliderStopObserving();
     c27RefreshCoalesceGen++;
@@ -1532,7 +1599,14 @@ static void C27GlassRelayout(id shell,SEL cmd) {
 extern void C27ExpInstallHearingHooksIfNeeded(void);
 
 static void C27GlassExpand(id shell,SEL cmd,id module) {
+    if (!NSThread.isMainThread || shell!=C27FiveLiveShell() || ![module isKindOfClass:UIView.class]) {
+        if (expandOriginal) ((void(*)(id,SEL,id))expandOriginal)(shell,cmd,module);
+        return;
+    }
+    const NSUInteger session=C27FivePresentationGeneration();
     // Arm before native setters execute inside the still-uncommitted animator.
+    C27ClearPeerFade();
+    c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
     c27SuspendBackgroundDuringExpand = NO;
     const NSUInteger expandEpoch = ++c27ExpandSuspendEpoch;
@@ -1540,6 +1614,10 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
     UIView *expContent = C27FiveObject(module, sel_registerName("contentView"));
     if (C27GlassIs(expContent, "C27NowPlayingView")) C27MediaClockAttach(expContent);
     if (expandOriginal) ((void(*)(id,SEL,id))expandOriginal)(shell,cmd,module);
+    if (shell!=C27FiveLiveShell() || session!=C27FivePresentationGeneration() || expandEpoch!=c27ExpandSuspendEpoch) return;
+    __weak UIView *opened=module;
+    if (C27GlassIvar(shell,"_expandedModule")==module)
+        C27SeparateGridFade(shell,module,expContent,NO);
     C27ExpInstallHearingHooksIfNeeded();
     C27GlassRefreshSingleModule(shell, module);
     // After the background fade-out animation settles (~220ms), suspend GPU
@@ -1551,7 +1629,7 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
         if (suspendGen != C27FivePresentationGeneration()) return;
         id live = C27FiveLiveShell();
         UIView *expanded=C27GlassIvar(live,"_expandedModule");
-        if (!live || !expanded) return;
+        if (!live || !expanded || expanded!=opened) return;
         c27SuspendBackgroundDuringExpand = YES;
         // A partial holder-only refresh here used to release live side rails
         // right at the end of the transition. Refresh only suspension; the
@@ -1569,12 +1647,12 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
         for (NSUInteger i = 0; i < 2; i++) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delaysMs[i] * NSEC_PER_MSEC),
                            dispatch_get_main_queue(), ^{
-                if (gen != C27FivePresentationGeneration()) return;
+                if (gen!=C27FivePresentationGeneration() || expandEpoch!=c27ExpandSuspendEpoch || c27CollapsingExpanded) return;
                 id live = C27FiveLiveShell();
-                if (!live) return;
+                if (!live || !weakMod || C27GlassIvar(live,"_expandedModule")!=weakMod) return;
                 UIView *expContainer = C27GlassIvar(live, "_expandedContainer");
                 if (expContainer && expContainer.subviews.count > 0) {
-                    C27GlassRefreshSingleModule(live, weakMod ?: C27GlassIvar(live, "_expandedModule"));
+                    C27GlassRefreshSingleModule(live, weakMod);
                 }
             });
         }
@@ -1828,11 +1906,19 @@ static void C27MediaStop(void) {
 }
 @end
 static void C27GlassCollapse(id shell,SEL cmd) {
+    UIView *collapsingModule=shell==C27FiveLiveShell() ? C27GlassIvar(shell,"_expandedModule") : nil;
+    if (![collapsingModule isKindOfClass:UIView.class]) {
+        if (collapseOriginal) ((void(*)(id,SEL))collapseOriginal)(shell,cmd);
+        return;
+    }
+    const NSUInteger session=C27FivePresentationGeneration();
+    const NSUInteger epoch=++c27ExpandSuspendEpoch;
+    C27ClearPeerFade();
+    c27ClosingModule=collapsingModule;
+    c27ClosingContent=C27FiveObject(collapsingModule,sel_registerName("contentView"));
     c27CollapsingExpanded = YES;
     c27SuspendBackgroundDuringExpand = NO;
-    c27ExpandSuspendEpoch++;
     C27GlassUpdateBackdropSuspension(shell);
-    id collapsingModule = C27GlassIvar(shell, "_expandedModule");
     C27SliderBeginShellTransition(shell, collapsingModule);
     if (shell==C27FiveLiveShell() && !C27MediaLink) {
         UIView *media=C27FiveObject(collapsingModule,sel_registerName("contentView"));
@@ -1850,15 +1936,22 @@ static void C27GlassCollapse(id shell,SEL cmd) {
         }
     }
     if (collapseOriginal) ((void(*)(id,SEL))collapseOriginal)(shell,cmd);
-    if (collapsingModule) C27GlassRefreshSingleModule(shell, collapsingModule);
-    else C27GlassRefreshLive();
+    if (shell!=C27FiveLiveShell() || session!=C27FivePresentationGeneration() || epoch!=c27ExpandSuspendEpoch ||
+        !c27CollapsingExpanded || c27ClosingModule!=collapsingModule) return;
+    C27SeparateGridFade(shell,collapsingModule,c27ClosingContent,YES);
+    C27GlassRefreshSingleModule(shell, collapsingModule);
 }
 static void C27GlassFinish(id shell,SEL cmd,id module,BOOL animated) {
-    NSUInteger gen=C27FivePresentationGeneration();
+    NSUInteger gen=C27FivePresentationGeneration(), epoch=c27ExpandSuspendEpoch;
+    BOOL stale=c27ClosingModule && module && module!=c27ClosingModule;
+    if (finishOriginal) ((void(*)(id,SEL,id,BOOL))finishOriginal)(shell,cmd,module,animated);
+    if (stale || !gen || shell!=C27FiveLiveShell() || gen!=C27FivePresentationGeneration() || epoch!=c27ExpandSuspendEpoch) return;
+    id active=C27GlassIvar(shell,"_expandedModule");
+    if (active && (!c27CollapsingExpanded || active!=c27ClosingModule)) return;
+    C27ClearPeerFade();
+    c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
     c27SuspendBackgroundDuringExpand = NO;
-    if (finishOriginal) ((void(*)(id,SEL,id,BOOL))finishOriginal)(shell,cmd,module,animated);
-    if (shell!=C27FiveLiveShell() || gen!=C27FivePresentationGeneration()) return;
     UIView *content=C27FiveObject(module,sel_registerName("contentView"));
     if (C27GlassIs(content,"C27NowPlayingView")) [content layoutIfNeeded];
     // Keep presentation-layer sampling alive through both native layout passes.

@@ -105,7 +105,9 @@ final class LGBackboardUIBridge {
         layer.allowsEdgeAntialiasing = true
         Self.safeSet(layer, "scale", "setScale:", NSNumber(value: 1.0))
         Self.safeSet(layer, "enabled", "setEnabled:", NSNumber(value: true))
-        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: false))
+        // Keep the entire padded plate for the filter, even when only a sliver
+        // is on screen. The scroll view/window still clips the final output.
+        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: true))
         Self.safeSet(layer, "marginWidth", "setMarginWidth:", NSNumber(value: 0.0))
         Self.safeSet(layer, "zoom", "setZoom:", NSNumber(value: 0.0))
         Self.safeSet(layer, "allowsInPlaceFiltering", "setAllowsInPlaceFiltering:", NSNumber(value: false))
