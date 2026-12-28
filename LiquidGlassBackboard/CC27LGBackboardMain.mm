@@ -230,6 +230,31 @@ static void RunStockPass(const RenderCall &a) {
     }
 }
 
+
+// DIAGNOSTIC (2.1.10): throttled render-geometry log. Records when the
+// resolved rect/texture geometry tuple changes, at most ~20 lines/sec,
+// capped file. Remove once the flicker/separation evidence is in.
+static void C27LGDiagLogRender(ptrdiff_t boundsOff, uint64_t rectW, uint64_t rectH,
+                               NSUInteger dstW, NSUInteger dstH,
+                               NSUInteger srcW, NSUInteger srcH, bool coversFull) {
+    static uint64_t lastKey = 0; static double lastWrite = 0; static long lines = 0;
+    uint64_t key = rectW*1000003ULL ^ rectH*1000033ULL ^ (uint64_t)dstW*1000037ULL ^
+                   (uint64_t)dstH*1000039ULL ^ (uint64_t)(boundsOff+2)*1000081ULL ^ (coversFull?7ULL:0ULL);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    double now = ts.tv_sec + ts.tv_nsec/1e9;
+    if (key == lastKey && now - lastWrite < 1.0) return;
+    if (now - lastWrite < 0.05) return;
+    lastKey = key; lastWrite = now;
+    if (++lines > 20000) return;
+    FILE *fp = fopen("/var/mobile/Documents/c27lg-diag.log", "a");
+    if (!fp) return;
+    fprintf(fp, "BB t=%.3f off=%ld rect=%llux%llu dstTex=%lux%lu srcTex=%lux%lu coversFull=%d\n",
+            now, (long)boundsOff, (unsigned long long)rectW, (unsigned long long)rectH,
+            (unsigned long)dstW, (unsigned long)dstH,
+            (unsigned long)srcW, (unsigned long)srcH, coversFull?1:0);
+    fclose(fp);
+}
+
 static void ExecuteRender(const RenderCall &a, Route route) {
     if (gLayout.commandBufferOffset < 0 || gLayout.sourceTextureOffset < 0 ||
         gLayout.destinationTextureOffset < 0 || gLayout.contextDestinationOffset < 0) {
@@ -254,7 +279,7 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     const ptrdiff_t minTexOff = gLayout.sourceTextureOffset < gLayout.destinationTextureOffset
         ? gLayout.sourceTextureOffset : gLayout.destinationTextureOffset;
     SurfaceRect srcRect{}, dstRect{};
-    (void)ResolveSurfaceBoundsPair(a.surface, srcW, srcH,
+    ptrdiff_t diagBoundsOff = ResolveSurfaceBoundsPair(a.surface, srcW, srcH,
                                    destSurface, dstW, dstH,
                                    minTexOff, &srcRect, &dstRect);
 
@@ -302,6 +327,8 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     req.isDark = route.isDark;
     req.isRegular = CC27LGSlotIsRegular(route.slot);
 
+    C27LGDiagLogRender(diagBoundsOff, dstRect.width, dstRect.height, dstW, dstH,
+                       srcW, srcH, req.coversFullDestination);
     (void)LGBackboardRenderGlass(device, nil,
                                  kCC27EmbeddedMetallib, kCC27EmbeddedMetallibSize,
                                  command, source, destination, &req);

@@ -13,6 +13,7 @@
 #include <os/lock.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <stdio.h>
 
 extern void MSHookMessageEx(Class, SEL, IMP, IMP *);
 
@@ -354,13 +355,31 @@ static void C27GlassDetach(C27GlassBinding *b) {
     if (b.anchor) objc_setAssociatedObject(b.anchor,&bindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [bindings removeObject:b];
 }
+
+// DIAGNOSTIC (2.1.10): throttled binding-state log (state changes only,
+// capped). Remove once flicker/separation evidence is in.
+static void C27GlassDiagLogBinding(C27GlassBinding *b, const char *where) {
+    static long lines = 0;
+    if (!b || ++lines > 20000) return;
+    FILE *fp = fopen("/var/mobile/Documents/c27lg-diag.log", "a");
+    if (!fp) return;
+    fprintf(fp, "SB %s anchor=%s ready=%d hidden=%d alpha=%.2f attached=%d following=%d "
+                "glass=%.0fx%.0f@%.0f,%.0f anchorB=%.0fx%.0f\n",
+            where, b.anchor ? object_getClassName(b.anchor) : "?",
+            b.glass.ready?1:0, b.glass.hidden?1:0, (double)b.glass.alpha,
+            b.containerAttached?1:0, b.presentationFollowing?1:0,
+            b.glass.bounds.size.width, b.glass.bounds.size.height,
+            b.glass.frame.origin.x, b.glass.frame.origin.y,
+            b.anchor.bounds.size.width, b.anchor.bounds.size.height);
+    fclose(fp);
+}
 static void C27GlassApplyVisibility(C27GlassBinding *b) {
     UIView *a=b.anchor;
     if (!a || !b.module || !b.glass.superview || !b.glass.ready ||
         (b.sliderOwner && !b.geometrySynchronized)) {
         C27GlassRestoreMask(b);
         C27SliderUpdateColorLease(b);
-        if (!b.glass.hidden) b.glass.hidden=YES;
+        if (!b.glass.hidden) { b.glass.hidden=YES; C27GlassDiagLogBinding(b,"hide-notready"); }
         return;
     }
     C27SliderUpdateColorLease(b);
