@@ -3,17 +3,17 @@
 
 Locks the fixes for two on-device defects:
   1. Expand double-frame: glass jumped to final model geometry around
-     still-animating content. Bind must copy presentation geometry while an
-     ancestor animation is in flight -- but ONLY for the expanding/
-     collapsing module; applying it page-wide made the whole page's glass
-     vanish/reappear around a collapse. Now Playing expand must run the
-     same presentation-sampling display link as collapse.
-  2. Paging separation: refresh is suppressed while scrolling, so scroll
-     events must reparent/sync glass themselves, and glass whose anchor is
-     not fully inside the scroll visible rect must be hidden (the padded,
-     unclipped plate otherwise shows ahead of its clipped module). Hiding
-     may only be set during an active paging scroll with no transition in
-     progress, and is cleared on expand/collapse/finish/scroll-end.
+     still-animating content. For anchors that do not fill their container,
+     Bind copies presentation geometry while an ancestor animation is in
+     flight -- but ONLY for the expanding/collapsing module; applying it
+     page-wide made the whole page's glass vanish/reappear around a collapse.
+  2. Paging separation: the glass is ATTACHED to the module container
+     (subview of anchor.superview, directly above the anchor, frame ==
+     container bounds, flexible width/height autoresizing), so paging
+     scroll, ancestor springs, expanded-container reparenting and page
+     clipping carry it with the module through the view hierarchy. No
+     per-frame geometry copying and no hiding glass while paging -- both
+     were tried and rejected on device.
 Plus the ported flash guards: backdrop `enabled` written only on change,
 deferred readiness, reparent grace, hidden/alpha never toggling backdrop.
 
@@ -34,90 +34,63 @@ def section(source, start, end):
     return source.split(start, 1)[1].split(end, 1)[0]
 
 
-class ScrollSync(unittest.TestCase):
-    def test_scroll_event_syncs_geometry(self):
-        scroll = section(HOST, 'static void C27GlassScrollDidScroll',
-                         'static void C27GlassScrollDidEndDecel')
-        self.assertIn('C27GlassScrollSyncGeometry(shell,scrollView)', scroll)
-        # Backdrop suspension stays throttled; geometry sync does not.
-        self.assertIn('>= 40.0', scroll)
-
-    def test_scroll_sync_reparents_and_copies_presentation(self):
-        sync = section(HOST, 'static void C27GlassScrollSyncGeometry',
-                       '// Suspend CABackdropLayer')
-        self.assertIn('insertSubview:g aboveSubview:a', sync)
-        self.assertIn('C27GlassCopyPresentationGeometry(b,fallback)', sync)
-        # Geometry syncs on every scroll event, not only when model
-        # bounds/position happen to differ (anchorPoint/transform included
-        # via the copy helper).
-        self.assertNotIn('CGRectEqualToRect(g.bounds,a.bounds)', sync)
-        self.assertNotIn('CGPointEqualToPoint(g.layer.position', sync)
-        # Slider geometry keeps its single writer; inside plates ride anchor.
-        self.assertIn('b.inside || b.sliderOwner', sync)
-        self.assertIn('C27MediaClockIsActive(b)', sync)
-
-    def test_hiding_until_anchor_fully_inside_exact_visible_rect(self):
-        helper = section(HOST, 'C27GlassAnchorNotFullyInScrollVisibleRect',
-                         'static void C27GlassSetScrollHidden')
-        # Partially-entered anchors hide too, not just fully-offscreen ones.
-        self.assertIn('CGRectContainsRect(CGRectInset(visExact,-0.5,-0.5)', helper)
-        # The 120pt prefetch is for backdrop suspension only, never hiding.
-        self.assertNotIn('120', helper)
-        sync = section(HOST, 'static void C27GlassScrollSyncGeometry',
-                       '// Suspend CABackdropLayer')
-        self.assertIn('C27GlassAnchorNotFullyInScrollVisibleRect(a,scrollView,visExact)', sync)
-        # panelHost / inside / sliderOwner plates are never scroll-hidden.
-        self.assertIn('b.panelHost', sync)
-        self.assertIn('mayHide && !b.inside && !b.sliderOwner', sync)
-
-    def test_suspension_update_never_sets_scroll_hidden(self):
+class Attachment(unittest.TestCase):
+    def test_no_hiding_anywhere(self):
+        # Hiding glass to solve paging separation was rejected on device.
+        for src in (HOST, VIEW_M, VIEW_H):
+            self.assertNotIn('glassScrollHidden', src)
+            self.assertNotIn('ScrollHidden', src)
         suspension = section(HOST, 'static void C27GlassUpdateBackdropSuspension(id shell) {',
                              'void C27GlassRefreshModules')
-        # No hiding decision here at all: only clearing, and not mid-scroll.
-        self.assertNotIn('NotFullyInScrollVisibleRect', suspension)
-        self.assertNotIn('visExact', suspension)
-        self.assertIn('clearScrollHidden', suspension)
-        self.assertIn('if (clearScrollHidden) C27GlassSetScrollHidden(b,NO);', suspension)
-        self.assertIn('c27CollapsingExpanded', suspension)
-        self.assertIn('c27SuspendBackgroundDuringExpand', suspension)
+        self.assertNotIn('desiredHidden', suspension)
         # Backdrop prefetch margin is unchanged.
         self.assertIn('-24.0, -120.0', suspension)
 
-    def test_scroll_hidden_folded_into_visibility_all_paths(self):
-        self.assertIn('glassScrollHidden', VIEW_H)
-        vis = section(HOST, 'static void C27GlassApplyVisibility',
-                      '@implementation C27GlassBinding')
-        # inside, connectivity, sliderTrack and normal paths all consult it.
-        self.assertGreaterEqual(vis.count('glassScrollHidden'), 4)
+    def test_no_per_frame_follower(self):
+        # Attachment is structural; no display-link geometry copying.
+        self.assertNotIn('C27GlassFollowTick', HOST)
+        self.assertNotIn('viewportMask', HOST)
+        scroll = section(HOST, 'static void C27GlassScrollDidScroll',
+                         'static void C27GlassScrollDidEndDecel')
+        self.assertNotIn('CopyPresentationGeometry', scroll)
+        # Backdrop suspension stays throttled on scroll events.
+        self.assertIn('>= 40.0', scroll)
 
-    def test_hiding_only_during_active_scroll_without_transition(self):
-        sync = section(HOST, 'static void C27GlassScrollSyncGeometry',
-                       '// Suspend CABackdropLayer')
-        self.assertIn('scrollView.dragging || scrollView.decelerating || scrollView.tracking', sync)
-        self.assertIn('BOOL mayHide=activelyScrolling && !hasExpanded &&', sync)
-        self.assertIn('!c27CollapsingExpanded && !c27SuspendBackgroundDuringExpand', sync)
+    def test_container_attachment_mount(self):
+        bind = section(HOST, 'static void C27GlassBind(',
+                       'static BOOL C27GlassSliderMaterial')
+        self.assertIn('b.containerAttached=!inside && !sliderTrack && !b.sliderOwner &&', bind)
+        self.assertIn('C27GlassAnchorFillsContainer(anchor,module)', bind)
+        self.assertIn('UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight', bind)
+        self.assertIn('b.glass.frame=container.bounds', bind)
+        # Sibling of the anchor, never inside it (blank mask must not clip).
+        self.assertIn('[parent insertSubview:b.glass aboveSubview:anchor]', bind)
+        # Non-attached plates must not keep autoresizing from a prior state.
+        self.assertIn('b.glass.autoresizingMask=UIViewAutoresizingNone', bind)
 
-    def test_scroll_hidden_cleared_at_transition_and_scroll_end(self):
-        expand = section(HOST, 'static void C27GlassExpand',
-                         '// Native CAAnimation clock coupling')
-        self.assertIn('C27GlassClearAllScrollHidden();', expand)
-        collapse = section(HOST, 'static void C27GlassCollapse',
-                           'static void C27GlassFinish')
-        self.assertIn('C27GlassClearAllScrollHidden();', collapse)
-        finish = section(HOST, 'static void C27GlassFinish',
-                         'static void C27GlassEditing')
-        self.assertIn('C27GlassClearAllScrollHidden();', finish)
-        end_decel = section(HOST, 'static void C27GlassScrollDidEndDecel',
-                            'static void C27GlassScrollDidEndDrag')
-        self.assertIn('C27GlassClearAllScrollHidden();', end_decel)
-        end_drag = section(HOST, 'static void C27GlassScrollDidEndDrag',
-                           'static void C27GlassModuleSize')
-        self.assertIn('if (!decelerate)', end_drag)
-        self.assertIn('C27GlassClearAllScrollHidden();', end_drag)
-        # Clearing goes through ApplyVisibility so hidden state re-derives.
-        clear = section(HOST, 'static void C27GlassClearAllScrollHidden',
-                        '// Cheap per-scroll-event')
-        self.assertIn('C27GlassSetScrollHidden(b,NO)', clear)
+    def test_anchor_fills_container_guards(self):
+        helper = section(HOST, 'static BOOL C27GlassAnchorFillsContainer',
+                         'static void C27GlassBind(')
+        # Not the scroll view, not the page container, identity transform,
+        # frame == container bounds, never larger than the module.
+        self.assertIn('[container isKindOfClass:UIScrollView.class]', helper)
+        self.assertIn('[container.superview isKindOfClass:UIScrollView.class]', helper)
+        self.assertIn('CATransform3DIsIdentity(anchor.layer.transform)', helper)
+        self.assertIn('fabs(f.size.width-cb.size.width)>2', helper)
+        self.assertIn('module.bounds.size.width+8', helper)
+
+    def test_unclip_never_page_container(self):
+        bind = section(HOST, 'static void C27GlassBind(',
+                       'static BOOL C27GlassSliderMaterial')
+        self.assertIn('![p.superview isKindOfClass:UIScrollView.class]', bind)
+
+    def test_media_clock_does_not_double_drive_attached(self):
+        attach = section(HOST, 'static void C27MediaClockAttach(UIView *media) {',
+                         '// The native animator changes')
+        self.assertIn('binding.containerAttached', attach)
+        sampling = section(HOST, 'static void C27MediaStartSampling',
+                           'static void C27GlassCollapse')
+        self.assertIn('mediaBinding.containerAttached', sampling)
 
 
 class ExpandGeometry(unittest.TestCase):

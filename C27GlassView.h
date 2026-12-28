@@ -29,12 +29,6 @@ API_AVAILABLE(ios(13.0))
 @property(nonatomic, copy, nullable) NSString *glassBackdropGroupName;
 /** Suspend underlying backdrop capture when off-screen or occluded by an expanded card. */
 @property(nonatomic) BOOL glassBackdropSuspended;
-/** Host-owned: YES while the anchor is fully outside the scroll view's real
- * visible rect. The glass plate is unclipped and padded, so without this the
- * next page's glass peeks in at the screen edge ahead of its clipped module
- * content while paging. C27GlassApplyVisibility folds this into `hidden`;
- * the native material mask stays applied so re-entry does not flash. */
-@property(nonatomic) BOOL glassScrollHidden;
 - (void)followTransitionBounds:(CGRect)bounds radius:(CGFloat)radius;
 - (void)endTransitionGeometry;
 /** Native slider geometry is mirrored in the source addAnimation transaction.
