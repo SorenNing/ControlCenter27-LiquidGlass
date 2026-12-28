@@ -105,12 +105,12 @@ final class LGBackboardUIBridge {
         layer.allowsEdgeAntialiasing = true
         Self.safeSet(layer, "scale", "setScale:", NSNumber(value: 1.0))
         Self.safeSet(layer, "enabled", "setEnabled:", NSNumber(value: true))
-        // Must stay false: with true the padded plate renders outside the
-        // screen clip, so while paging the next page's glass shows at the
-        // bottom edge ahead of its (clipped) module content -- a detached
-        // glass slab separated from the module. The host additionally hides
-        // glass whose anchor is fully outside the scroll visible rect.
-        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: false))
+        // Keep the entire padded plate for the filter, even when only a sliver
+        // is on screen. The scroll view/window still clips the final output.
+        // (false was tried for paging separation and coincided with the whole
+        // page's glass vanishing around collapse; paging is handled host-side
+        // by hiding glass until its anchor is fully in the visible rect.)
+        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: true))
         Self.safeSet(layer, "marginWidth", "setMarginWidth:", NSNumber(value: 0.0))
         Self.safeSet(layer, "zoom", "setZoom:", NSNumber(value: 0.0))
         Self.safeSet(layer, "allowsInPlaceFiltering", "setAllowsInPlaceFiltering:", NSNumber(value: false))

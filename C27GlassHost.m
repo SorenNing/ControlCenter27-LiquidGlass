@@ -525,6 +525,35 @@ static void C27GlassQueuePresentationSettleRefresh(void) {
         C27GlassQueueCoalescedRefresh();
     });
 }
+// Presentation-geometry following is only for the module actually expanding
+// or collapsing. A shell/root animation makes C27GlassChainInFlight true for
+// every binding on the page; writing transition bounds to all of them made
+// the whole page's glass vanish/reappear around a collapse. Other bindings
+// keep the settled model path.
+static BOOL C27GlassBindingInTransitionModule(C27GlassBinding *b, UIView *anchor, UIView *module) {
+    UIView *expanded=C27GlassIvar(C27FiveLiveShell(),"_expandedModule");
+    UIView *candidates[2]={expanded,c27ClosingModule};
+    for (NSUInteger i=0;i<2;i++) {
+        UIView *m=candidates[i];
+        if (![m isKindOfClass:UIView.class]) continue;
+        if (module==m || b.module==m || [anchor isDescendantOfView:m]) return YES;
+        UIView *content=C27FiveObject(m,sel_registerName("contentView"));
+        if ([content isKindOfClass:UIView.class] &&
+            (module==content || b.module==content || [anchor isDescendantOfView:content]))
+            return YES;
+    }
+    return NO;
+}
+// A binding that entered presentation-following and then only reaches Bind's
+// early returns (media align / slider track) never hits the settled model
+// path that ends transition mode, so it can stay stuck on transition bounds.
+// Once nothing is in flight, leave transition mode here.
+static void C27GlassEndStuckPresentation(C27GlassBinding *b, UIView *anchor) {
+    if (b.presentationFollowing && !C27GlassChainInFlight(anchor)) {
+        b.presentationFollowing=NO;
+        [b.glass endTransitionGeometry];
+    }
+}
 static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL inside,
                          CGFloat corner, NSMutableSet<UIView *> *seen) {
     if ([seen containsObject:anchor] || ![anchor isKindOfClass:UIView.class] || !C27GlassVisibleInModule(anchor,module) ||
@@ -599,16 +628,25 @@ static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL insi
     }
     b.shellRoot=C27GlassIvar(C27FiveLiveShell(),"_root");
     // Never commit final model position/bounds on top of a live presentation sample.
-    if (C27MediaAlign(b)) { C27GlassApplyVisibility(b); return; }
-    if (b.sliderTrack && !CGRectIsEmpty(b.glass.bounds) && (C27SliderObservedAnchor(anchor) || C27GlassChainInFlight(anchor))) { C27GlassApplyVisibility(b); return; }
-    // Generalise the slider guard: while any ancestor geometry animation is
-    // in flight and no native clock is mirroring it in lockstep, drive the
-    // glass from presentation geometry instead of jumping to the model
-    // endpoint (oversized glass / double frame around animating content).
-    // A brand-new plate (empty bounds) still takes the model path below so
-    // it can prewarm and become ready.
+    if (C27MediaAlign(b)) {
+        C27GlassEndStuckPresentation(b,anchor);
+        C27GlassApplyVisibility(b); return;
+    }
+    if (b.sliderTrack && !CGRectIsEmpty(b.glass.bounds) && (C27SliderObservedAnchor(anchor) || C27GlassChainInFlight(anchor))) {
+        C27GlassEndStuckPresentation(b,anchor);
+        C27GlassApplyVisibility(b); return;
+    }
+    // Generalise the slider guard, but only for the expanding/collapsing
+    // module itself: while its ancestor geometry animation is in flight and
+    // no native clock is mirroring it in lockstep, drive the glass from
+    // presentation geometry instead of jumping to the model endpoint
+    // (oversized glass / double frame around animating content). Every other
+    // binding takes the model path below even when a root animation makes
+    // its chain look in flight. A brand-new plate (empty bounds) also takes
+    // the model path so it can prewarm and become ready.
     if (!CGRectIsEmpty(b.glass.bounds) && C27GlassChainInFlight(anchor) &&
-        !C27MediaClockIsActive(b)) {
+        !C27MediaClockIsActive(b) &&
+        C27GlassBindingInTransitionModule(b,anchor,module)) {
         CGFloat fallback=corner>0 ? corner : C27GlassNativeRadius(anchor);
         BOOL synced=NO;
         if (inside) {
@@ -1172,57 +1210,72 @@ static BOOL pending;
 static BOOL pendingCoalesced;
 static NSUInteger c27RefreshCoalesceGen;
 
-// YES when the anchor lies fully outside the scroll view's real visible rect
-// (no prefetch margin). The glass plate is unclipped and padded by 15pt, and
-// ancestor clipsToBounds is disabled during bind, so without hiding, the
-// next page's glass peeks in at the screen edge ahead of its clipped module
-// content while paging -- a detached slab separated from the module. The
-// backdrop-suspension prefetch (120pt) is separate and stays, so capture is
-// already warm when the plate unhides at the visible boundary.
-static BOOL C27GlassAnchorOutsideScrollVisibleRect(UIView *a, UIScrollView *scroll, CGRect visExact) {
+// YES when the anchor is not fully inside the scroll view's real visible
+// rect (no prefetch margin): fully outside, or only partially in. The glass
+// plate is unclipped and padded by 15pt, and ancestor clipsToBounds is
+// disabled during bind, so while paging the next page's glass shows as a
+// detached slab ahead of / larger than its clipped module content. Hiding
+// until the anchor is fully in keeps glass and content appearing together.
+// This may ONLY be applied during an active paging scroll (see
+// C27GlassScrollSyncGeometry): applying it from backdrop-suspension updates
+// hid the whole page's glass during expand/collapse, when scroll geometry
+// is transient. The backdrop-suspension prefetch (120pt) is separate and
+// stays, so capture is already warm when the plate unhides.
+static BOOL C27GlassAnchorNotFullyInScrollVisibleRect(UIView *a, UIScrollView *scroll, CGRect visExact) {
     if (!a || !scroll || ![a isDescendantOfView:scroll]) return NO;
     CGRect frameInScroll=[a convertRect:a.bounds toView:scroll];
     if (CGRectIsEmpty(frameInScroll) || !C27GlassFiniteRect(frameInScroll)) return NO;
-    return !CGRectIntersectsRect(CGRectInset(visExact,-0.5,-0.5),frameInScroll);
+    return !CGRectContainsRect(CGRectInset(visExact,-0.5,-0.5),frameInScroll);
 }
 static void C27GlassSetScrollHidden(C27GlassBinding *b, BOOL hidden) {
     if (!b || !b.glass || b.glass.glassScrollHidden==hidden) return;
     b.glass.glassScrollHidden=hidden;
     C27GlassApplyVisibility(b);
 }
+// Scroll-hiding is a paging-only state. Clear it whenever a transition or
+// the end of a scroll could otherwise leave plates hidden on a settled page.
+static void C27GlassClearAllScrollHidden(void) {
+    if (!bindings.count) return;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (C27GlassBinding *b in bindings.allObjects) C27GlassSetScrollHidden(b,NO);
+    [CATransaction commit];
+}
 // Cheap per-scroll-event geometry sync. The coalesced refresh is fully
 // suppressed while scrolling, so if the native shell reparents a module
 // mid-page-turn the glass would otherwise stay in the old superview at the
 // old geometry for the whole gesture, visibly separated from its content.
-// Reparent immediately and, when geometry is stale, copy presentation values.
-// Also drives off-screen hiding at scroll-event granularity so plates appear
-// exactly when their anchor crosses the visible boundary.
+// Reparent immediately and copy presentation geometry on every event (the
+// copy itself only writes what changed, including anchorPoint/transform).
+// This is also the ONLY place scroll-hiding may be set, and only during an
+// active paging scroll with no expand/collapse in progress; everywhere else
+// it is cleared, never set.
 static void C27GlassScrollSyncGeometry(id shell, UIScrollView *scrollView) {
     if (!NSThread.isMainThread || !shell || !bindings.count ||
         ![scrollView isKindOfClass:UIScrollView.class]) return;
     CGRect visExact=(CGRect){scrollView.contentOffset,scrollView.bounds.size};
     if (!C27GlassFiniteRect(visExact)) return;
-    // Never hide anything while a module is expanded: expanded content may
-    // live outside the scroll subtree / visible rect by design.
+    BOOL activelyScrolling=scrollView.dragging || scrollView.decelerating || scrollView.tracking;
+    // Never hide anything while a module is expanded or a transition is in
+    // progress: expanded content may live outside the scroll subtree /
+    // visible rect by design, and transition scroll geometry is transient.
     BOOL hasExpanded=[C27GlassIvar(shell,"_expandedModule") isKindOfClass:UIView.class];
+    BOOL mayHide=activelyScrolling && !hasExpanded &&
+        !c27CollapsingExpanded && !c27SuspendBackgroundDuringExpand;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (C27GlassBinding *b in bindings.allObjects) {
         UIView *a=b.anchor;
         C27GlassView *g=b.glass;
         if (!a || !g) continue;
         if (b.panelHost) { C27GlassSetScrollHidden(b,NO); continue; }
-        C27GlassSetScrollHidden(b,!hasExpanded &&
-            C27GlassAnchorOutsideScrollVisibleRect(a,scrollView,visExact));
-        // Slider geometry has exactly one writer; inside plates ride their anchor.
+        // Hide until the anchor is fully inside the visible rect, so a
+        // partially-entered module never shows glass ahead of its content.
+        // Inside plates ride their anchor; slider geometry has one writer.
+        C27GlassSetScrollHidden(b,mayHide && !b.inside && !b.sliderOwner &&
+            C27GlassAnchorNotFullyInScrollVisibleRect(a,scrollView,visExact));
         if (b.inside || b.sliderOwner) continue;
-        BOOL reparented=NO;
-        if (a.superview && g.superview!=a.superview) {
+        if (a.superview && g.superview!=a.superview)
             [a.superview insertSubview:g aboveSubview:a];
-            reparented=YES;
-        }
-        if (g.superview==a.superview && !C27MediaClockIsActive(b) &&
-            (reparented || !CGRectEqualToRect(g.bounds,a.bounds) ||
-             !CGPointEqualToPoint(g.layer.position,a.layer.position))) {
+        if (g.superview==a.superview && !C27MediaClockIsActive(b)) {
             CGFloat fallback=isfinite(g.glassCornerRadius) ? g.glassCornerRadius : 0;
             C27GlassCopyPresentationGeometry(b,fallback);
         }
@@ -1238,10 +1291,8 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
     UIScrollView *scroll = C27GlassIvar(shell, "_scrollView");
     BOOL hasScroll = [scroll isKindOfClass:UIScrollView.class] && scroll.bounds.size.height > 10.0;
     CGRect vis = CGRectZero;
-    CGRect visExact = CGRectZero;
     if (hasScroll) {
-        visExact = (CGRect){scroll.contentOffset, scroll.bounds.size};
-        vis = CGRectInset(visExact, -24.0, -120.0);
+        vis = CGRectInset((CGRect){scroll.contentOffset, scroll.bounds.size}, -24.0, -120.0);
         c27LastScrollSuspendY = scroll.contentOffset.y;
     }
     UIView *exp = C27GlassIvar(shell, "_expandedModule");
@@ -1251,6 +1302,15 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
     UIView *expContainer = C27GlassIvar(shell, "_expandedContainer");
     BOOL suspendOccluded = c27SuspendBackgroundDuringExpand && !finishingCollapse &&
                            [exp isKindOfClass:UIView.class];
+    // Scroll-hiding is owned by the active-scroll sync alone. Here it is
+    // only ever cleared -- during expand/collapse/suspension and whenever
+    // the scroll view is not actively paging -- never set. (Setting it here
+    // hid the whole page's glass around a collapse.) Mid-scroll calls leave
+    // it to C27GlassScrollSyncGeometry so plates do not flicker.
+    BOOL activelyScrolling = hasScroll &&
+        (scroll.dragging || scroll.decelerating || scroll.tracking);
+    BOOL clearScrollHidden = !activelyScrolling || exp || c27CollapsingExpanded ||
+        c27SuspendBackgroundDuringExpand || finishingCollapse;
     UIView *brightnessHolder=nil, *brightnessOptions=nil;
     if (C27GlassIs(expContent,"C27BrightnessView")) {
         UIView *holder=C27GlassIvar(expContent,"_holder");
@@ -1279,10 +1339,7 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
                           ([expContent isKindOfClass:UIView.class] && [a isDescendantOfView:expContent]) ||
                           ([expContainer isKindOfClass:UIView.class] && [a isDescendantOfView:expContainer]));
         }
-        // Off-screen hiding uses the exact visible rect (no prefetch) and
-        // never applies to the expanded module or its options.
-        C27GlassSetScrollHidden(b,!inExpanded && hasScroll &&
-            C27GlassAnchorOutsideScrollVisibleRect(a,scroll,visExact));
+        if (clearScrollHidden) C27GlassSetScrollHidden(b,NO);
         // Only the expanded vertical rails need a different resting radius.
         // Preserve the compact value: endTransitionGeometry reads it again.
         BOOL rail = NO;
@@ -1697,6 +1754,7 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
     c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
     c27SuspendBackgroundDuringExpand = YES;
+    C27GlassClearAllScrollHidden();
     const NSUInteger expandEpoch = ++c27ExpandSuspendEpoch;
     C27SliderBeginShellTransition(shell,module);
     UIView *expContent = C27FiveObject(module, sel_registerName("contentView"));
@@ -2014,6 +2072,7 @@ static void C27GlassCollapse(id shell,SEL cmd) {
     c27ClosingContent=C27FiveObject(collapsingModule,sel_registerName("contentView"));
     c27CollapsingExpanded = YES;
     c27SuspendBackgroundDuringExpand = YES;
+    C27GlassClearAllScrollHidden();
     C27GlassUpdateBackdropSuspension(shell);
     C27SliderBeginShellTransition(shell, collapsingModule);
     if (shell==C27FiveLiveShell()) {
@@ -2035,6 +2094,7 @@ static void C27GlassFinish(id shell,SEL cmd,id module,BOOL animated) {
     c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
     c27SuspendBackgroundDuringExpand = NO;
+    C27GlassClearAllScrollHidden();
     UIView *content=C27FiveObject(module,sel_registerName("contentView"));
     if (C27GlassIs(content,"C27NowPlayingView")) [content layoutIfNeeded];
     // Keep presentation-layer sampling alive through both native layout passes.
@@ -2090,6 +2150,7 @@ static void C27GlassScrollDidScroll(id shell,SEL cmd,UIScrollView *scrollView) {
 static void C27GlassScrollDidEndDecel(id shell,SEL cmd,UIScrollView *scrollView) {
     if (scrollDidEndDecelOriginal) ((void(*)(id,SEL,id))scrollDidEndDecelOriginal)(shell,cmd,scrollView);
     if (!NSThread.isMainThread || shell != C27FiveLiveShell()) return;
+    C27GlassClearAllScrollHidden();
     C27GlassUpdateBackdropSuspension(shell);
     if (c27PendingAfterScroll) {
         c27PendingAfterScroll=NO;
@@ -2100,6 +2161,7 @@ static void C27GlassScrollDidEndDrag(id shell,SEL cmd,UIScrollView *scrollView,B
     if (scrollDidEndDragOriginal) ((void(*)(id,SEL,id,BOOL))scrollDidEndDragOriginal)(shell,cmd,scrollView,decelerate);
     if (!NSThread.isMainThread || shell != C27FiveLiveShell()) return;
     if (!decelerate) {
+        C27GlassClearAllScrollHidden();
         C27GlassUpdateBackdropSuspension(shell);
         if (c27PendingAfterScroll) {
             c27PendingAfterScroll=NO;
