@@ -181,20 +181,31 @@ class ExpandGeometry(unittest.TestCase):
 class FlashGuards(unittest.TestCase):
     def test_ignores_screen_clip_true_full_plate_capture(self):
         # Capture the full padded plate; hierarchy clips the output. The
-        # separated slab was backboard SDF-from-slice, fixed in backboard.
+        # separated slab must not be 'fixed' by deriving backboard geometry
+        # from world coordinates or texture size (2.1.8 flicker regression).
         self.assertIn('"ignoresScreenClip", "setIgnoresScreenClip:", '
                       'NSNumber(value: true)', SURFACE)
         self.assertNotIn('"ignoresScreenClip", "setIgnoresScreenClip:", '
                          'NSNumber(value: false)', SURFACE)
 
-    def test_backboard_full_plate_geometry_with_clip_offset(self):
+    def test_backboard_geometry_from_rect_only_no_world_offset(self):
+        # 2.1.8 took clipOffset/viewport origin from f[2]/f[3], which are
+        # WORLD/screen coordinates, behind a plausibility gate. At rest the
+        # gate failed (origin 0, aligned); scrolling crossed the gate and
+        # toggled geometry frame by frame -> whole page flickered. Geometry
+        # must come only from the rect size; origin/clipOffset stay zero and
+        # texture size must not stand in for plate size (2.1.6 tried that
+        # and 2.1.7 reverted it).
         main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
-        self.assertIn('req.fullWidthPx = (float)dstW;', main)
-        self.assertIn('req.fullHeightPx = (float)dstH;', main)
-        self.assertIn('req.clipOffsetX = (float)dstRect.x;', main)
-        self.assertIn('req.clipOffsetY = (float)dstRect.y;', main)
-        self.assertNotIn('req.fullWidthPx = req.widthPx;', main)
-        self.assertNotIn('req.clipOffsetX = 0.0f;', main)
+        self.assertIn('req.fullWidthPx = req.widthPx;', main)
+        self.assertIn('req.fullHeightPx = req.heightPx;', main)
+        self.assertIn('req.clipOffsetX = 0.0f;', main)
+        self.assertIn('req.clipOffsetY = 0.0f;', main)
+        self.assertIn('*outRect = {0ULL, 0ULL, (uint64_t)f[4], (uint64_t)f[5]}', main)
+        self.assertNotIn('req.fullWidthPx = (float)dstW;', main)
+        self.assertNotIn('req.clipOffsetX = (float)dstRect.x;', main)
+        self.assertNotIn('originX = (uint64_t)f[2]', main)
+        self.assertNotIn('originY = (uint64_t)f[3]', main)
 
     def test_enabled_written_only_on_change(self):
         self.assertIn('var lastEnabled: Bool = true', SURFACE)

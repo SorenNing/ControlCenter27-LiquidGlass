@@ -127,15 +127,16 @@ assert 'setIgnoresScreenClip:' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').
 assert 'NSNumber(value: true)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
 host = (ROOT / 'C27GlassHost.m').read_text()
 backboard_main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
-# Backboard must render the FULL plate geometry with the visible slice as
-# viewport+clip offset; rebuilding the SDF from the slice collapsed the
-# plate into a separated slab during paging/expand.
+# Backboard geometry comes only from the surface rect. Texture-size full
+# geometry (2.1.6, reverted 2.1.7) and world-coordinate clip offsets
+# (2.1.8) both regressed on device; 2.1.8 flickered the whole page as the
+# world position crossed the plausibility gate during scroll/expand.
 assert 'req.widthPx = (float)dstRect.width;' in backboard_main
-assert 'req.fullWidthPx = (float)dstW;' in backboard_main
-assert 'req.fullHeightPx = (float)dstH;' in backboard_main
-assert 'req.clipOffsetX = (float)dstRect.x;' in backboard_main
-assert 'req.clipOffsetY = (float)dstRect.y;' in backboard_main
-assert 'req.fullWidthPx = req.widthPx;' not in backboard_main
+assert 'req.fullWidthPx = req.widthPx;' in backboard_main
+assert 'req.fullHeightPx = req.heightPx;' in backboard_main
+assert 'req.clipOffsetX = 0.0f;' in backboard_main
+assert 'req.clipOffsetY = 0.0f;' in backboard_main
+assert 'req.fullWidthPx = (float)dstW;' not in backboard_main
 assert 'c27SuspendBackgroundDuringExpand = YES;' in host
 assert 'After the background fade-out animation settles' not in host
 assert 'C27SeparateGridFade' not in host
