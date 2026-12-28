@@ -123,16 +123,19 @@ fallback = (ROOT / 'LiquidGlassUI/LiquidGlassEngine.swift').read_text()
 assert native.count('r[LG_BLUR] = 0.18f;') == 1
 assert 'r[Int(LG_BLUR)] = 0.18' in fallback.split('static func makeClear(', 1)[1].split('static func makeLifted(', 1)[0]
 assert 'setIgnoresScreenClip:' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text()
-# ignoresScreenClip must stay false: true let the backdrop plate render
-# outside the paging scroll clip, ahead of its clipped module content.
-assert 'NSNumber(value: false)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
+# ignoresScreenClip stays true (full plate capture; hierarchy clips output).
+assert 'NSNumber(value: true)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
 host = (ROOT / 'C27GlassHost.m').read_text()
 backboard_main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
-assert 'req.fullWidthPx = req.widthPx;' in backboard_main
-assert 'req.fullHeightPx = req.heightPx;' in backboard_main
+# Backboard must render the FULL plate geometry with the visible slice as
+# viewport+clip offset; rebuilding the SDF from the slice collapsed the
+# plate into a separated slab during paging/expand.
 assert 'req.widthPx = (float)dstRect.width;' in backboard_main
-assert 'req.fullWidthPx = (float)dstW;' not in backboard_main
-assert 'req.fullHeightPx = (float)dstH;' not in backboard_main
+assert 'req.fullWidthPx = (float)dstW;' in backboard_main
+assert 'req.fullHeightPx = (float)dstH;' in backboard_main
+assert 'req.clipOffsetX = (float)dstRect.x;' in backboard_main
+assert 'req.clipOffsetY = (float)dstRect.y;' in backboard_main
+assert 'req.fullWidthPx = req.widthPx;' not in backboard_main
 assert 'c27SuspendBackgroundDuringExpand = YES;' in host
 assert 'After the background fade-out animation settles' not in host
 assert 'C27SeparateGridFade' not in host

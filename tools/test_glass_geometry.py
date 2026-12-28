@@ -14,7 +14,7 @@ Locks the fixes for two on-device defects:
      or expand/collapse), so paging scroll, ancestor springs, expanded-
      container reparenting and page clipping carry it with the module
      through the view hierarchy. The backdrop also respects scroll
-     clipping (ignoresScreenClip=false). No per-frame geometry copying
+     full-plate backboard geometry. No per-frame geometry copying
      and no hiding glass while paging -- both were tried and rejected.
 Plus the ported flash guards: backdrop `enabled` written only on change,
 deferred readiness, reparent grace, hidden/alpha never toggling backdrop.
@@ -179,13 +179,22 @@ class ExpandGeometry(unittest.TestCase):
 
 
 class FlashGuards(unittest.TestCase):
-    def test_ignores_screen_clip_false(self):
-        # Backdrop must respect paging scroll clipping like module content;
-        # true let the next page's plate peek in ahead of its content.
+    def test_ignores_screen_clip_true_full_plate_capture(self):
+        # Capture the full padded plate; hierarchy clips the output. The
+        # separated slab was backboard SDF-from-slice, fixed in backboard.
         self.assertIn('"ignoresScreenClip", "setIgnoresScreenClip:", '
-                      'NSNumber(value: false)', SURFACE)
+                      'NSNumber(value: true)', SURFACE)
         self.assertNotIn('"ignoresScreenClip", "setIgnoresScreenClip:", '
-                         'NSNumber(value: true)', SURFACE)
+                         'NSNumber(value: false)', SURFACE)
+
+    def test_backboard_full_plate_geometry_with_clip_offset(self):
+        main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
+        self.assertIn('req.fullWidthPx = (float)dstW;', main)
+        self.assertIn('req.fullHeightPx = (float)dstH;', main)
+        self.assertIn('req.clipOffsetX = (float)dstRect.x;', main)
+        self.assertIn('req.clipOffsetY = (float)dstRect.y;', main)
+        self.assertNotIn('req.fullWidthPx = req.widthPx;', main)
+        self.assertNotIn('req.clipOffsetX = 0.0f;', main)
 
     def test_enabled_written_only_on_change(self):
         self.assertIn('var lastEnabled: Bool = true', SURFACE)

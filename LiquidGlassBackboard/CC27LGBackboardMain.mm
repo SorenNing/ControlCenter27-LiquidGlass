@@ -109,7 +109,20 @@ static bool MatchesSurfaceBoundsAt(const void *surface, ptrdiff_t offset,
     if (f[2] < -32768 || f[2] > 32768 || f[3] < -32768 || f[3] > 32768) return false;
     if (f[4] <= 0 || f[5] <= 0) return false;
     if (f[4] > (int32_t)texW || f[5] > (int32_t)texH) return false;
-    if (outRect) *outRect = {0ULL, 0ULL, (uint64_t)f[4], (uint64_t)f[5]};
+    // f[2]/f[3] locate the visible rect inside the full destination
+    // texture when QuartzCore hands this pass only a clipped slice of the
+    // padded plate (paging scroll / expand crossing a clip edge). Keep
+    // that origin: discarding it and rebuilding the glass SDF from the
+    // slice size alone is what collapsed the plate into a separated slab
+    // whose height changed with the scroll position. Only trust the
+    // origin when it is a plausible in-texture offset; a full-size rect
+    // always starts at zero.
+    uint64_t originX = 0, originY = 0;
+    if (f[4] < (int32_t)texW && f[2] > 0 && f[2] + f[4] <= (int32_t)texW)
+        originX = (uint64_t)f[2];
+    if (f[5] < (int32_t)texH && f[3] > 0 && f[3] + f[5] <= (int32_t)texH)
+        originY = (uint64_t)f[3];
+    if (outRect) *outRect = {originX, originY, (uint64_t)f[4], (uint64_t)f[5]};
     if (outWorldX) *outWorldX = f[2];
     if (outWorldY) *outWorldY = f[3];
     return true;
@@ -262,10 +275,19 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     LGBackboardRenderRequest req{};
     req.widthPx = (float)dstRect.width;
     req.heightPx = (float)dstRect.height;
-    req.fullWidthPx = req.widthPx;
-    req.fullHeightPx = req.heightPx;
-    req.clipOffsetX = 0.0f;
-    req.clipOffsetY = 0.0f;
+    // The glass shape is the FULL padded plate (destination texture), not
+    // the visible slice QuartzCore clipped it to. widthPx/heightPx stay
+    // the visible viewport; clipOffset is where that viewport sits inside
+    // the full plate, so the SDF center/radius never move or collapse
+    // while paging or expanding across a clip edge. (2.1.6 set the full
+    // size but left clipOffset at zero, which misplaced the shape; the
+    // offset is the missing half of that fix.) This is the layer that
+    // actually draws the plate: UI-side mounting changes cannot affect
+    // it, which is why four UI-only builds looked identical on device.
+    req.fullWidthPx = (float)dstW;
+    req.fullHeightPx = (float)dstH;
+    req.clipOffsetX = (float)dstRect.x;
+    req.clipOffsetY = (float)dstRect.y;
     req.cornerRadiusPt = CC27LGSlotRadius(route.slot);
     req.insetPt = CC27LG_UI_GLASS_PAD_PT;
     req.pixelsPerPoint = CC27LGSlotScale(route.slot);

@@ -105,15 +105,14 @@ final class LGBackboardUIBridge {
         layer.allowsEdgeAntialiasing = true
         Self.safeSet(layer, "scale", "setScale:", NSNumber(value: 1.0))
         Self.safeSet(layer, "enabled", "setEnabled:", NSNumber(value: true))
-        // Respect screen/scroll clipping. With ignoresScreenClip=true the
-        // backdrop plate renders outside the paging scroll view's clip while
-        // the module content is clipped by it, so the next page's glass
-        // peeks in ahead of its content during paging -- the separated
-        // slab seen on device. The glass is mounted in the module
-        // container; clipping must treat it exactly like the content.
-        // (The whole-page vanishing once blamed on false was the host-side
-        // scroll-hiding logic shipped in the same build, since removed.)
-        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: false))
+        // Keep the entire padded plate for the filter, even when only a
+        // sliver is on screen. The scroll view/window still clips the
+        // final output. (false was tried in two builds and changed
+        // nothing on device: this flag governs capture, not the paging
+        // clip. The separated slab was the backboard renderer rebuilding
+        // the SDF from the clipped slice size; fixed there with full
+        // plate geometry + clip offset.)
+        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: true))
         Self.safeSet(layer, "marginWidth", "setMarginWidth:", NSNumber(value: 0.0))
         Self.safeSet(layer, "zoom", "setZoom:", NSNumber(value: 0.0))
         Self.safeSet(layer, "allowsInPlaceFiltering", "setAllowsInPlaceFiltering:", NSNumber(value: false))
