@@ -200,25 +200,12 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     if (self.window) {
         _detachGeneration++;
         [self c27SyncSurfaceForce:YES];
-    } else {
-        // Expand/collapse reparents the glass synchronously (remove +
-        // insert in the same turn). Pausing and revoking readiness on the
-        // nil half of that move makes the host restore the native material
-        // and hide the glass, then swap back on insert: a one-frame flash.
-        // Defer the teardown one turn and cancel it if we are back in a
-        // window by then; a real detach is invisible in the meantime.
-        NSUInteger generation = ++_detachGeneration;
-        __weak C27GlassView *weakSelf = self;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            C27GlassView *strongSelf = weakSelf;
-            if (!strongSelf || strongSelf->_detachGeneration != generation ||
-                strongSelf.window) return;
-            if (strongSelf->_surface)
-                [C27LGSurfaceBridge pauseSurface:strongSelf->_surface];
-            strongSelf->_hasPresented = NO;
-            [strongSelf c27SetReady:NO];
-        });
     }
+    // No teardown when the window goes away. The glass is mounted once in
+    // its module container and stays there across dismissal/presentation;
+    // revoking readiness or pausing the surface here forced a detach/
+    // remount cycle on every presentation and flashed the native material
+    // back in. Off-window the compositor simply does not draw it.
 }
 
 - (void)layoutSubviews {

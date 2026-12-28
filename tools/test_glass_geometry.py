@@ -8,12 +8,14 @@ Locks the fixes for two on-device defects:
      flight -- but ONLY for the expanding/collapsing module; applying it
      page-wide made the whole page's glass vanish/reappear around a collapse.
   2. Paging separation: the glass is ATTACHED to the module container
-     (subview of anchor.superview, directly above the anchor, frame ==
-     container bounds, flexible width/height autoresizing), so paging
-     scroll, ancestor springs, expanded-container reparenting and page
-     clipping carry it with the module through the view hierarchy. No
-     per-frame geometry copying and no hiding glass while paging -- both
-     were tried and rejected on device.
+     ONCE and forever (sibling directly above the anchor, frame ==
+     anchor.frame, flexible width/height autoresizing, no eligibility
+     guard, never reparented/detached/re-bound by refresh, layout, scroll
+     or expand/collapse), so paging scroll, ancestor springs, expanded-
+     container reparenting and page clipping carry it with the module
+     through the view hierarchy. The backdrop also respects scroll
+     clipping (ignoresScreenClip=false). No per-frame geometry copying
+     and no hiding glass while paging -- both were tried and rejected.
 Plus the ported flash guards: backdrop `enabled` written only on change,
 deferred readiness, reparent grace, hidden/alpha never toggling backdrop.
 
@@ -59,25 +61,40 @@ class Attachment(unittest.TestCase):
     def test_container_attachment_mount(self):
         bind = section(HOST, 'static void C27GlassBind(',
                        'static BOOL C27GlassSliderMaterial')
-        self.assertIn('b.containerAttached=!inside && !sliderTrack && !b.sliderOwner &&', bind)
-        self.assertIn('C27GlassAnchorFillsContainer(anchor,module)', bind)
+        # Unconditional attachment: no eligibility guard may reject a module
+        # plate back to refresh-time geometry copying (the v3 failure).
+        self.assertIn('b.containerAttached=!inside && !sliderTrack && !b.sliderOwner;', bind)
+        self.assertNotIn('C27GlassAnchorFillsContainer', HOST)
         self.assertIn('UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight', bind)
-        self.assertIn('b.glass.frame=container.bounds', bind)
+        self.assertIn('b.glass.bounds=anchor.bounds', bind)
+        self.assertIn('b.glass.layer.position=anchor.layer.position', bind)
         # Sibling of the anchor, never inside it (blank mask must not clip).
         self.assertIn('[parent insertSubview:b.glass aboveSubview:anchor]', bind)
         # Non-attached plates must not keep autoresizing from a prior state.
         self.assertIn('b.glass.autoresizingMask=UIViewAutoresizingNone', bind)
 
-    def test_anchor_fills_container_guards(self):
-        helper = section(HOST, 'static BOOL C27GlassAnchorFillsContainer',
-                         'static void C27GlassBind(')
-        # Not the scroll view, not the page container, identity transform,
-        # frame == container bounds, never larger than the module.
-        self.assertIn('[container isKindOfClass:UIScrollView.class]', helper)
-        self.assertIn('[container.superview isKindOfClass:UIScrollView.class]', helper)
-        self.assertIn('CATransform3DIsIdentity(anchor.layer.transform)', helper)
-        self.assertIn('fabs(f.size.width-cb.size.width)>2', helper)
-        self.assertIn('module.bounds.size.width+8', helper)
+    def test_forever_attached_never_remounted(self):
+        bind = section(HOST, 'static void C27GlassBind(',
+                       'static BOOL C27GlassSliderMaterial')
+        # Once mounted, Bind early-returns: no reparent, no frame rewrite.
+        self.assertIn('if (b.containerAttached && b.glass.superview) {', bind)
+        # First mount only when the glass has no superview yet.
+        self.assertIn('} else if (!b.glass.superview) {', bind)
+        # Refresh must not detach attached bindings it did not walk.
+        refresh = section(HOST, 'void C27GlassRefreshModules',
+                          'void C27GlassEndPresentation')
+        self.assertIn('if (b.containerAttached && b.glass.superview) {', refresh)
+        # Dismissal must not mass-detach; glass survives across presentations.
+        end = section(HOST, 'void C27GlassEndPresentation',
+                      'static void C27GlassQueueRefresh')
+        self.assertNotIn('C27GlassDetach(b)', end)
+        # Media sampling tick must not reparent the glass.
+        tick = section(HOST, '@implementation C27MediaFrameObserver',
+                       'static void C27MediaStartSampling')
+        self.assertNotIn('insertSubview:binding.glass', tick)
+        # No window-loss teardown revoking readiness in the glass view.
+        self.assertNotIn('pauseSurface:strongSelf', VIEW_M)
+        self.assertNotIn('strongSelf->_hasPresented = NO', VIEW_M)
 
     def test_unclip_never_page_container(self):
         bind = section(HOST, 'static void C27GlassBind(',
@@ -151,8 +168,8 @@ class ExpandGeometry(unittest.TestCase):
                        'static void C27MediaStartSampling')
         self.assertIn('C27MediaSawMotion=YES', tick)
         self.assertIn('C27MediaExpanding && C27MediaSawMotion', tick)
-        # Mid-animation reparent keeps glass beside the material.
-        self.assertIn('insertSubview:binding.glass aboveSubview:anchor', tick)
+        # The tick must never reparent the glass (forever attached).
+        self.assertNotIn('insertSubview:binding.glass', tick)
 
     def test_media_stop_resets_direction_state(self):
         stop = section(HOST, 'static void C27MediaStop(void)',
@@ -162,13 +179,13 @@ class ExpandGeometry(unittest.TestCase):
 
 
 class FlashGuards(unittest.TestCase):
-    def test_ignores_screen_clip_true(self):
-        # Restored to the 2.1.7 value: false coincided with whole-page glass
-        # vanishing around collapse.
+    def test_ignores_screen_clip_false(self):
+        # Backdrop must respect paging scroll clipping like module content;
+        # true let the next page's plate peek in ahead of its content.
         self.assertIn('"ignoresScreenClip", "setIgnoresScreenClip:", '
-                      'NSNumber(value: true)', SURFACE)
+                      'NSNumber(value: false)', SURFACE)
         self.assertNotIn('"ignoresScreenClip", "setIgnoresScreenClip:", '
-                         'NSNumber(value: false)', SURFACE)
+                         'NSNumber(value: true)', SURFACE)
 
     def test_enabled_written_only_on_change(self):
         self.assertIn('var lastEnabled: Bool = true', SURFACE)

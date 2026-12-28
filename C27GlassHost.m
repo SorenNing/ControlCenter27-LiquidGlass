@@ -569,37 +569,20 @@ static void C27GlassEndStuckPresentation(C27GlassBinding *b, UIView *anchor) {
     }
 }
 
-// Container attachment: when the anchor material fills its superview (the
-// normal case for module backgrounds: Now Playing _material fills the
-// content view, a module _platter fills the wrapper, a round button's
-// background fills the button), the glass is mounted in that same container,
-// directly above the anchor and below the content, with frame == container
-// bounds and flexible width/height autoresizing. Paging scroll, ancestor
-// expand/collapse springs, reparenting into the expanded container and
-// page/viewport clipping then all carry the glass with the module through
-// the view hierarchy itself. No per-frame geometry copying, no hiding.
-// The glass is a sibling of the anchor, never inside it, so the anchor's
-// blank mask cannot clip it. Anchors that do not fill their container
-// (slider tracks, small option surfaces) keep the refresh-time geometry
-// path below; slider geometry in particular has its own clock writer.
-static BOOL C27GlassAnchorFillsContainer(UIView *anchor, UIView *module) {
-    UIView *container=anchor.superview;
-    if (!container || [container isKindOfClass:UIScrollView.class]) return NO;
-    // The page container (direct scroll-view child) is not a module
-    // container; attaching there would make the plate page-sized.
-    if ([container.superview isKindOfClass:UIScrollView.class]) return NO;
-    if (!CATransform3DIsIdentity(anchor.layer.transform)) return NO;
-    CGRect f=anchor.frame, cb=container.bounds;
-    if (!C27GlassFiniteRect(cb)) return NO;
-    if (fabs(f.origin.x-cb.origin.x)>2 || fabs(f.origin.y-cb.origin.y)>2 ||
-        fabs(f.size.width-cb.size.width)>2 || fabs(f.size.height-cb.size.height)>2)
-        return NO;
-    // A plate larger than its module is a slab, not a background.
-    if (module && C27GlassFiniteRect(module.bounds) &&
-        (f.size.width>module.bounds.size.width+8 ||
-         f.size.height>module.bounds.size.height+8)) return NO;
-    return YES;
-}
+// Container attachment, unconditional: every non-inside, non-slider-owned
+// plate is mounted ONCE as a sibling directly above its anchor, with
+// frame == anchor.frame and flexible width/height autoresizing (rigid
+// margins, so a fixed inset from the container edge is preserved while the
+// size tracks the container). There is deliberately NO eligibility guard:
+// v3 gated attachment on the anchor exactly filling its container
+// (frame == container bounds within 2pt, identity transform, not larger
+// than the module, container not a page container), and on device that
+// gate rejected the module plates, silently falling back to the old
+// refresh-time geometry copying -- the build behaved exactly like no fix.
+// Once mounted, the glass is never moved again: refresh/layout/scroll/
+// expand/collapse do not reparent, detach or re-bind it. The system moves
+// the module container and the glass rides as its subview. It is only
+// torn down when the anchor/module itself is destroyed.
 static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL inside,
                          CGFloat corner, NSMutableSet<UIView *> *seen) {
     if ([seen containsObject:anchor] || ![anchor isKindOfClass:UIView.class] || !C27GlassVisibleInModule(anchor,module) ||
@@ -637,8 +620,11 @@ static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL insi
     // between native reparent and display-link sampling; never move this plate
     // from model geometry or overwrite it with an unrelated presentation tree.
     if (b && b.sliderOwner) {
-        b.containerAttached=NO;
-        b.glass.autoresizingMask=UIViewAutoresizingNone;
+        // Slider-owned plates are the one exception to container attachment:
+        // the slider clock is their single geometry writer.
+        if (b.containerAttached) b.containerAttached=NO;
+        if (b.glass.autoresizingMask!=UIViewAutoresizingNone)
+            b.glass.autoresizingMask=UIViewAutoresizingNone;
         b.module=module;
         b.shellRoot=C27GlassIvar(C27FiveLiveShell(),"_root");
         [seen addObject:anchor];
@@ -671,41 +657,60 @@ static void C27GlassBind(UIView *anchor, UIView *module, BOOL replace, BOOL insi
         [bindings addObject:b];
         if (inside) [parent insertSubview:b.glass atIndex:0];
         else [parent insertSubview:b.glass aboveSubview:anchor];
-    } else if (b.glass.superview!=parent) {
-        // Reparent the existing view, don't tear down its raster/cache/binding.
+    } else if (!b.glass.superview) {
+        // Glass exists but was never mounted (or its container was destroyed
+        // with the module): mount it once, here. An already-mounted glass is
+        // never reparented or re-ordered by Bind, whatever refresh/layout/
+        // scroll/expand is in progress -- the system moves its container.
         if (inside) [parent insertSubview:b.glass atIndex:0];
         else [parent insertSubview:b.glass aboveSubview:anchor];
-    } else if (!inside) {
-        NSArray *order=parent.subviews;
-        NSUInteger i=[order indexOfObjectIdenticalTo:anchor];
-        if (i!=NSNotFound && (i+1>=order.count || order[i+1]!=b.glass))
-            [parent insertSubview:b.glass aboveSubview:anchor];
     }
     b.shellRoot=C27GlassIvar(C27FiveLiveShell(),"_root");
-    // Attached plates need no geometry copying at all: the container carries
-    // them. Only radius/continuous-corner state is refreshed here (layout
-    // of the glass itself re-syncs the surface at the new bounds).
-    b.containerAttached=!inside && !sliderTrack && !b.sliderOwner &&
-        C27GlassAnchorFillsContainer(anchor,module);
+    // Forever attached: once mounted, Bind never moves the glass, never
+    // rewrites its frame and never re-runs mount logic. Refresh/layout/
+    // scroll/expand/collapse all land here; the container carries the
+    // glass. Only settled radius state and visibility are refreshed.
+    if (b.containerAttached && b.glass.superview) {
+        [seen addObject:anchor];
+        if (!C27GlassChainInFlight(anchor)) {
+            CGFloat r=corner>0 ? corner : C27GlassNativeRadius(anchor);
+            BOOL cont=C27GlassShouldUseContinuous(anchor.bounds.size.width,
+                anchor.bounds.size.height,r);
+            if (b.glass.glassContinuousCorners!=cont)
+                b.glass.glassContinuousCorners=cont;
+            b.glass.glassCornerRadius=r;
+            if (b.presentationFollowing) {
+                b.presentationFollowing=NO;
+                [b.glass endTransitionGeometry];
+            }
+        }
+        C27GlassApplyVisibility(b);
+        return;
+    }
+    // First (and only) mount for this binding. No eligibility guard: music
+    // _material, module _platter and every other dedicated surface attach
+    // the same way, whether or not the anchor fills its container.
+    b.containerAttached=!inside && !sliderTrack && !b.sliderOwner;
     if (b.containerAttached) {
         // Retire any clock from a previous non-attached state; the container
         // is the only geometry writer now.
         C27MediaClockDetachForBinding(b);
-        UIView *container=anchor.superview;
         if (b.glass.autoresizingMask!=(UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight))
             b.glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-        if (!CGPointEqualToPoint(b.glass.layer.anchorPoint,CGPointMake(0.5,0.5)))
-            b.glass.layer.anchorPoint=CGPointMake(0.5,0.5);
-        if (!CATransform3DIsIdentity(b.glass.layer.transform))
-            b.glass.layer.transform=CATransform3DIdentity;
+        if (!CGPointEqualToPoint(b.glass.layer.anchorPoint,anchor.layer.anchorPoint))
+            b.glass.layer.anchorPoint=anchor.layer.anchorPoint;
+        if (!CATransform3DEqualToTransform(b.glass.layer.transform,anchor.layer.transform))
+            b.glass.layer.transform=anchor.layer.transform;
         if (b.glass.layer.mask) b.glass.layer.mask=nil;
-        if (!CGRectEqualToRect(b.glass.frame,container.bounds))
-            b.glass.frame=container.bounds;
+        if (!CGRectEqualToRect(b.glass.bounds,anchor.bounds))
+            b.glass.bounds=anchor.bounds;
+        if (!CGPointEqualToPoint(b.glass.layer.position,anchor.layer.position))
+            b.glass.layer.position=anchor.layer.position;
         if (b.glass.layer.zPosition!=anchor.layer.zPosition)
             b.glass.layer.zPosition=anchor.layer.zPosition;
         CGFloat attachedRadius=corner>0 ? corner : C27GlassNativeRadius(anchor);
-        BOOL attachedContinuous=C27GlassShouldUseContinuous(container.bounds.size.width,
-            container.bounds.size.height,attachedRadius);
+        BOOL attachedContinuous=C27GlassShouldUseContinuous(anchor.bounds.size.width,
+            anchor.bounds.size.height,attachedRadius);
         if (b.glass.glassContinuousCorners!=attachedContinuous)
             b.glass.glassContinuousCorners=attachedContinuous;
         b.glass.glassCornerRadius=attachedRadius;
@@ -1458,6 +1463,14 @@ void C27GlassRefreshModules(id shell) {
             if ([seen containsObject:b.anchor]) continue;
             if (C27PanelRetainWhileAttached(b,shellRoot)) continue;
             if (!finishingCollapse && C27SliderRetainReparentedBinding(b,shellRoot)) continue;
+            // Attached glass is forever attached: a refresh that did not
+            // walk this anchor (off-page module, expanded reparent, walk
+            // budget) must not detach it. Only a destroyed anchor (handled
+            // above) ends a binding.
+            if (b.containerAttached && b.glass.superview) {
+                C27GlassApplyVisibility(b);
+                continue;
+            }
             if (!finishingCollapse && b.anchor.superview && b.shellRoot==shellRoot && b.module &&
                 b.glass.superview==(b.inside ? b.anchor : b.anchor.superview) &&
                 [b.anchor isDescendantOfView:b.module] && [b.anchor isDescendantOfView:shellRoot]) {
@@ -1482,12 +1495,12 @@ void C27GlassEndPresentation(void) {
     c27SuspendBackgroundDuringExpand=NO;
     c27LastScrollSuspendY=CGFLOAT_MAX;
     pendingCoalesced=NO;
-    // Called before native dismiss cleanup. Defer detach one main-queue turn;
-    // if a new presentation already began, keep the same live bindings.
+    // Glass stays mounted in its module container across presentations:
+    // created once, attached once, forever attached. Dismissal only stops
+    // clocks/observation; bindings die with their anchor/module, not here.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (C27FiveIsPresented()) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
-        for (C27GlassBinding *b in bindings.allObjects) C27GlassDetach(b);
         c27RecordingMenu=nil;
         for (C27GlassSuppression *s in suppressions.allObjects) [s restore];
         [suppressions removeAllObjects];
@@ -1832,6 +1845,7 @@ static void C27MediaClockSyncModel(C27MediaNativeClock *clock, BOOL keepTransiti
     C27GlassBinding *binding = clock.binding;
     CALayer *source = clock.source;
     if (!clock || clock.writing || !binding || !source || binding.inside ||
+        binding.containerAttached ||
         !binding.anchor.superview || binding.anchor.superview != binding.glass.superview) return;
     CGRect bounds = source.bounds;
     CGFloat radius = source.cornerRadius > 0 ? source.cornerRadius : C27GlassNativeRadius(binding.anchor);
@@ -2031,10 +2045,8 @@ static void C27MediaStop(void) {
     C27GlassBinding *binding=anchor ? objc_getAssociatedObject(anchor,&bindingKey) : nil;
     if (!binding) return;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    // Native expand/collapse may reparent _material mid-animation; keep the
-    // glass beside it or presentation sampling silently stops applying.
-    if (!binding.inside && anchor.superview && binding.glass.superview!=anchor.superview)
-        [anchor.superview insertSubview:binding.glass aboveSubview:anchor];
+    // Never move the glass: it is mounted in the module container and the
+    // system carries it through expand/collapse reparenting.
     C27MediaAlign(binding);
     BOOL moving=C27GlassChainInFlight(anchor);
     if (moving) C27MediaSawMotion=YES;
