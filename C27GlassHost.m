@@ -177,6 +177,25 @@ static BOOL C27GlassVisibleInModule(UIView *view, UIView *module) {
 static BOOL C27GlassIsMaterial(id view) {
     return materialClass && [view isKindOfClass:materialClass];
 }
+// Effective on-screen opacity from the presentation tree. A background tile
+// behind an expanded card is dimmed, not necessarily invisible: suspending
+// its backdrop while this is still > ~0 removes the glass in plain sight
+// (the 280ms expand flash), and re-enabling it at collapse cold-starts
+// capture in plain sight. Only a tile that has actually faded out may be
+// suspended.
+static CGFloat C27GlassEffectiveOpacity(UIView *view) {
+    if (!view || !view.window) return 0;
+    CGFloat opacity = 1.0;
+    for (UIView *v = view; v; v = v.superview) {
+        // Deliberately ignore `hidden`: it toggles transiently during
+        // expand/collapse, and suspending on it would cold-start capture
+        // again on unhide. Opacity is the stable "actually faded out" test.
+        CALayer *layer = v.layer.presentationLayer ?: v.layer;
+        opacity *= layer.opacity;
+        if (opacity <= 0.01 || v == view.window) break;
+    }
+    return opacity;
+}
 static CGFloat C27GlassNativeRadius(UIView *view);
 static BOOL C27GlassSliderView(id view);
 static BOOL C27GlassSliderMaterial(UIView *view);
@@ -224,10 +243,15 @@ static BOOL C27MediaClockIsActive(C27GlassBinding *binding);
 static BOOL C27GlassShellIsScrolling(id shell);
 static void C27GlassRefreshSingleModule(id shell, id module);
 static BOOL c27CollapsingExpanded;
-static __weak UIView *c27ClosingModule, *c27ClosingContent;
 static BOOL c27SuspendBackgroundDuringExpand;
 static CGFloat c27LastScrollSuspendY = CGFLOAT_MAX;
 static NSUInteger c27ExpandSuspendEpoch;
+// While an expand/collapse spring is in flight, a delayed full refresh must
+// not detach bindings it merely failed to walk to (content is reparented
+// mid-transition): detach restores the native material and the next refresh
+// rebuilds a cold glass surface, flashing native<->glass. Retain instead;
+// the post-transition refresh performs the real cleanup.
+static CFTimeInterval c27ShellTransitionUntil;
 static void C27GlassUpdateBackdropSuspension(id shell);
 // Pause/resume underlying CABackdropLayer on masked-out native MTMaterialView /
 // UIVisualEffectView surfaces so backboardd skips ~22+ dead blur passes/frame
@@ -1086,8 +1110,14 @@ static BOOL pendingCoalesced;
 static NSUInteger c27RefreshCoalesceGen;
 
 // Suspend CABackdropLayer / gaussian blur capture on off-screen paging cards
-// and on background grid cards occluded behind an expanded module, so backboardd
-// never runs 20-35 invisible full-screen blur passes per frame.
+// and on background grid cards behind an expanded module, so backboardd
+// never runs 20-35 invisible full-screen blur passes per frame. A card
+// behind the expanded module is only suspended once it has actually faded
+// out (effective presentation opacity ~0): dimmed-but-visible tiles keep
+// their glass, otherwise disabling the backdrop removes it in plain sight
+// mid-expand and re-enabling it at collapse cold-starts capture, both of
+// which read as a one-frame flash. The same opacity test also protects an
+// expanded surface that inExpanded failed to recognise.
 static void C27GlassUpdateBackdropSuspension(id shell) {
     if (!NSThread.isMainThread || !shell || !bindings.count) return;
     UIScrollView *scroll = C27GlassIvar(shell, "_scrollView");
@@ -1098,12 +1128,10 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
         c27LastScrollSuspendY = scroll.contentOffset.y;
     }
     UIView *exp = C27GlassIvar(shell, "_expandedModule");
-    if (!exp && c27CollapsingExpanded) exp=c27ClosingModule;
     UIView *expContent = [exp isKindOfClass:UIView.class] ? C27FiveObject(exp, sel_registerName("contentView")) : nil;
-    if (!expContent && c27CollapsingExpanded && exp==c27ClosingModule) expContent=c27ClosingContent;
     UIView *expContainer = C27GlassIvar(shell, "_expandedContainer");
-    BOOL suspendOccluded = c27SuspendBackgroundDuringExpand && !finishingCollapse &&
-                           [exp isKindOfClass:UIView.class];
+    BOOL suspendOccluded = c27SuspendBackgroundDuringExpand && !c27CollapsingExpanded &&
+                           !finishingCollapse && [exp isKindOfClass:UIView.class];
     UIView *brightnessHolder=nil, *brightnessOptions=nil;
     if (C27GlassIs(expContent,"C27BrightnessView")) {
         UIView *holder=C27GlassIvar(expContent,"_holder");
@@ -1151,7 +1179,8 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
             g.glassBackdropSuspended = NO;
             continue;
         }
-        if (suspendOccluded && (!hasScroll || [a isDescendantOfView:scroll])) {
+        if (suspendOccluded && a.window && (!hasScroll || [a isDescendantOfView:scroll]) &&
+            C27GlassEffectiveOpacity(a) <= 0.01) {
             g.glassBackdropSuspended = YES;
             continue;
         }
@@ -1248,6 +1277,17 @@ void C27GlassRefreshModules(id shell) {
                 C27GlassApplyVisibility(b);
                 continue;
             }
+            // Mid expand/collapse the walk can miss a live anchor whose
+            // content was just reparented outside its module wrapper.
+            // Detaching here restores the native material and the next
+            // refresh rebuilds a cold glass surface: native<->glass flash.
+            // Retain any still-attached binding until the transition ends;
+            // the post-transition refresh detaches what is really gone.
+            if (!finishingCollapse && CACurrentMediaTime() < c27ShellTransitionUntil &&
+                b.anchor.window && b.glass.superview && b.shellRoot==shellRoot) {
+                C27GlassApplyVisibility(b);
+                continue;
+            }
             C27GlassDetach(b);
         }
         C27GlassUpdateBackdropSuspension(shell);
@@ -1257,13 +1297,13 @@ void C27GlassRefreshModules(id shell) {
     }
 }
 void C27GlassEndPresentation(void) {
-    c27ClosingModule=nil; c27ClosingContent=nil;
     C27MediaStop();
     C27SliderStopObserving();
     c27RefreshCoalesceGen++;
     c27ExpandSuspendEpoch++;
     c27CollapsingExpanded=NO;
     c27SuspendBackgroundDuringExpand=NO;
+    c27ShellTransitionUntil=0;
     c27LastScrollSuspendY=CGFLOAT_MAX;
     pendingCoalesced=NO;
     // Called before native dismiss cleanup. Defer detach one main-queue turn;
@@ -1536,25 +1576,50 @@ static void C27GlassRelayout(id shell,SEL cmd) {
 extern void C27ExpInstallHearingHooksIfNeeded(void);
 
 static void C27GlassExpand(id shell,SEL cmd,id module) {
-    if (!NSThread.isMainThread || shell!=C27FiveLiveShell() || ![module isKindOfClass:UIView.class]) {
-        if (expandOriginal) ((void(*)(id,SEL,id))expandOriginal)(shell,cmd,module);
-        return;
-    }
-    const NSUInteger session=C27FivePresentationGeneration();
     // Arm before native setters execute inside the still-uncommitted animator.
-    c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
-    c27SuspendBackgroundDuringExpand = YES;
+    c27SuspendBackgroundDuringExpand = NO;
+    c27ShellTransitionUntil = CACurrentMediaTime() + 0.8;
     const NSUInteger expandEpoch = ++c27ExpandSuspendEpoch;
     C27SliderBeginShellTransition(shell,module);
     UIView *expContent = C27FiveObject(module, sel_registerName("contentView"));
     if (C27GlassIs(expContent, "C27NowPlayingView")) C27MediaClockAttach(expContent);
     if (expandOriginal) ((void(*)(id,SEL,id))expandOriginal)(shell,cmd,module);
-    if (shell!=C27FiveLiveShell() || session!=C27FivePresentationGeneration() || expandEpoch!=c27ExpandSuspendEpoch) return;
     C27ExpInstallHearingHooksIfNeeded();
     C27GlassRefreshSingleModule(shell, module);
-    // The module refresh above installs/retains its expanded rail bindings and
-    // performs suspension only after expanded ownership has been resolved.
+    // After the background fade-out settles, suspend GPU backdrop capture
+    // on grid cards behind the expanded card. The fixed 280ms point is not
+    // proof the fade finished (spring timing varies), and suspending a
+    // still-visible tile removes its glass in plain sight: that was the
+    // expand flash. C27GlassUpdateBackdropSuspension now only suspends a
+    // tile whose effective presentation opacity has reached ~0, so retry
+    // a few times to catch the moment the fade actually completes; a tile
+    // that stays dimmed-but-visible simply keeps its glass.
+    const NSUInteger suspendGen = C27FivePresentationGeneration();
+    const int64_t suspendDelaysMs[3] = {280, 450, 650};
+    for (NSUInteger i = 0; i < 3; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, suspendDelaysMs[i] * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            if (expandEpoch != c27ExpandSuspendEpoch || c27CollapsingExpanded) return;
+            if (suspendGen != C27FivePresentationGeneration()) return;
+            id live = C27FiveLiveShell();
+            UIView *expanded=C27GlassIvar(live,"_expandedModule");
+            if (!live || !expanded) return;
+            c27SuspendBackgroundDuringExpand = YES;
+            // A partial holder-only refresh here used to release live side rails
+            // right at the end of the transition. Refresh only suspension; the
+            // expansion and holder layout paths own option discovery and cleanup.
+            C27GlassUpdateBackdropSuspension(live);
+        });
+    }
+    // Once the transition window ends, run the cleanup refresh that the
+    // mid-transition detach guard deferred.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 850 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+        if (expandEpoch != c27ExpandSuspendEpoch || c27CollapsingExpanded) return;
+        if (suspendGen != C27FivePresentationGeneration()) return;
+        C27GlassQueueCoalescedRefresh();
+    });
     // Only schedule delayed Hearing card rescans when expanding non-slider/non-media
     // modules (Hearing lazily constructs HACCShortcutViewController after expand).
     if (!C27GlassIs(expContent, "C27BrightnessView") &&
@@ -1566,12 +1631,12 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
         for (NSUInteger i = 0; i < 2; i++) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delaysMs[i] * NSEC_PER_MSEC),
                            dispatch_get_main_queue(), ^{
-                if (gen!=C27FivePresentationGeneration() || expandEpoch!=c27ExpandSuspendEpoch || c27CollapsingExpanded) return;
+                if (gen != C27FivePresentationGeneration()) return;
                 id live = C27FiveLiveShell();
-                if (!live || !weakMod || C27GlassIvar(live,"_expandedModule")!=weakMod) return;
+                if (!live) return;
                 UIView *expContainer = C27GlassIvar(live, "_expandedContainer");
                 if (expContainer && expContainer.subviews.count > 0) {
-                    C27GlassRefreshSingleModule(live, weakMod);
+                    C27GlassRefreshSingleModule(live, weakMod ?: C27GlassIvar(live, "_expandedModule"));
                 }
             });
         }
@@ -1825,18 +1890,17 @@ static void C27MediaStop(void) {
 }
 @end
 static void C27GlassCollapse(id shell,SEL cmd) {
-    UIView *collapsingModule=shell==C27FiveLiveShell() ? C27GlassIvar(shell,"_expandedModule") : nil;
-    if (![collapsingModule isKindOfClass:UIView.class]) {
-        if (collapseOriginal) ((void(*)(id,SEL))collapseOriginal)(shell,cmd);
-        return;
-    }
-    const NSUInteger session=C27FivePresentationGeneration();
-    const NSUInteger epoch=++c27ExpandSuspendEpoch;
-    c27ClosingModule=collapsingModule;
-    c27ClosingContent=C27FiveObject(collapsingModule,sel_registerName("contentView"));
     c27CollapsingExpanded = YES;
-    c27SuspendBackgroundDuringExpand = YES;
+    c27SuspendBackgroundDuringExpand = NO;
+    c27ShellTransitionUntil = CACurrentMediaTime() + 0.8;
+    c27ExpandSuspendEpoch++;
+    // Re-enable background backdrops before the native fade-in starts.
+    // Only tiles that had fully faded out were ever suspended (see the
+    // opacity gate in C27GlassUpdateBackdropSuspension), so their capture
+    // cold-start happens while they are still invisible instead of
+    // flashing in plain sight at the collapse tap.
     C27GlassUpdateBackdropSuspension(shell);
+    id collapsingModule = C27GlassIvar(shell, "_expandedModule");
     C27SliderBeginShellTransition(shell, collapsingModule);
     if (shell==C27FiveLiveShell() && !C27MediaLink) {
         UIView *media=C27FiveObject(collapsingModule,sel_registerName("contentView"));
@@ -1854,20 +1918,17 @@ static void C27GlassCollapse(id shell,SEL cmd) {
         }
     }
     if (collapseOriginal) ((void(*)(id,SEL))collapseOriginal)(shell,cmd);
-    if (shell!=C27FiveLiveShell() || session!=C27FivePresentationGeneration() || epoch!=c27ExpandSuspendEpoch ||
-        !c27CollapsingExpanded || c27ClosingModule!=collapsingModule) return;
-    C27GlassRefreshSingleModule(shell, collapsingModule);
+    if (collapsingModule) C27GlassRefreshSingleModule(shell, collapsingModule);
+    else C27GlassRefreshLive();
 }
 static void C27GlassFinish(id shell,SEL cmd,id module,BOOL animated) {
-    NSUInteger gen=C27FivePresentationGeneration(), epoch=c27ExpandSuspendEpoch;
-    BOOL stale=c27ClosingModule && module && module!=c27ClosingModule;
-    if (finishOriginal) ((void(*)(id,SEL,id,BOOL))finishOriginal)(shell,cmd,module,animated);
-    if (stale || !gen || shell!=C27FiveLiveShell() || gen!=C27FivePresentationGeneration() || epoch!=c27ExpandSuspendEpoch) return;
-    id active=C27GlassIvar(shell,"_expandedModule");
-    if (active && (!c27CollapsingExpanded || active!=c27ClosingModule)) return;
-    c27ClosingModule=nil; c27ClosingContent=nil;
+    NSUInteger gen=C27FivePresentationGeneration();
     c27CollapsingExpanded = NO;
     c27SuspendBackgroundDuringExpand = NO;
+    // Transition is over: allow the refresh below to detach for real.
+    c27ShellTransitionUntil = 0;
+    if (finishOriginal) ((void(*)(id,SEL,id,BOOL))finishOriginal)(shell,cmd,module,animated);
+    if (shell!=C27FiveLiveShell() || gen!=C27FivePresentationGeneration()) return;
     UIView *content=C27FiveObject(module,sel_registerName("contentView"));
     if (C27GlassIs(content,"C27NowPlayingView")) [content layoutIfNeeded];
     // Keep presentation-layer sampling alive through both native layout passes.

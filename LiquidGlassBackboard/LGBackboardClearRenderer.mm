@@ -314,7 +314,7 @@ static void BuildExactRecipeUniforms(const LGBackboardRenderRequest *req,
         r[LG_OUTER_AMOUNT] = 0.2f * side;
         r[LG_OUTER_HEIGHT] = 0.125f * side;
 
-        r[LG_BLUR] = 0.18f;
+        r[LG_BLUR] = 0.60f;
         r[LG_BLUR_DEPTH] = -side * 0.5f;
         r[LG_BLUR_AT_0] = 1.0f;
         r[LG_BLUR_AT_1] = 0.5f;

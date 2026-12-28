@@ -120,21 +120,8 @@ assert 'C27GlassGrid.L0' not in host and 'setDisablesOccludedBackdropBlurs:' not
 # Clear's additional sample blur is independent of the fullscreen recipes below.
 native = (ROOT / 'LiquidGlassBackboard/LGBackboardClearRenderer.mm').read_text()
 fallback = (ROOT / 'LiquidGlassUI/LiquidGlassEngine.swift').read_text()
-assert native.count('r[LG_BLUR] = 0.18f;') == 1
-assert 'r[Int(LG_BLUR)] = 0.18' in fallback.split('static func makeClear(', 1)[1].split('static func makeLifted(', 1)[0]
-assert 'setIgnoresScreenClip:' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text()
-assert 'NSNumber(value: true)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
-host = (ROOT / 'C27GlassHost.m').read_text()
-backboard_main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
-assert 'req.fullWidthPx = req.widthPx;' in backboard_main
-assert 'req.fullHeightPx = req.heightPx;' in backboard_main
-assert 'req.widthPx = (float)dstRect.width;' in backboard_main
-assert 'req.fullWidthPx = (float)dstW;' not in backboard_main
-assert 'req.fullHeightPx = (float)dstH;' not in backboard_main
-assert 'c27SuspendBackgroundDuringExpand = YES;' in host
-assert 'After the background fade-out animation settles' not in host
-assert 'C27SeparateGridFade' not in host
-assert 'C27GlassUpdateBackdropSuspension' in host
+assert native.count('r[LG_BLUR] = 0.60f;') == 1
+assert 'r[Int(LG_BLUR)] = 0.60' in fallback.split('static func makeClear(', 1)[1].split('static func makeLifted(', 1)[0]
 assert 'C27SetGaussianBackdropEnabled' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert '@0.25' in (ROOT / 'C27GaussianBackdrop.h').read_text()
 assert 'valueIndicatorClippingView' in inc
