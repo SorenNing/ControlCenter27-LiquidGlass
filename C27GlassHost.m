@@ -356,7 +356,7 @@ static void C27GlassDetach(C27GlassBinding *b) {
     [bindings removeObject:b];
 }
 
-// DIAGNOSTIC (2.1.10): throttled binding-state log (state changes only,
+// DIAGNOSTIC (2.1.11): throttled binding-state log (state changes only,
 // capped). Remove once flicker/separation evidence is in.
 static void C27GlassDiagLogBinding(C27GlassBinding *b, const char *where) {
     static long lines = 0;
@@ -364,10 +364,13 @@ static void C27GlassDiagLogBinding(C27GlassBinding *b, const char *where) {
     FILE *fp = fopen("/var/mobile/Documents/c27lg-diag.log", "a");
     if (!fp) return;
     fprintf(fp, "SB %s anchor=%s ready=%d hidden=%d alpha=%.2f attached=%d following=%d "
+                "module=%d superview=%d sliderOwner=%d geoSync=%d replace=%d inside=%d "
                 "glass=%.0fx%.0f@%.0f,%.0f anchorB=%.0fx%.0f\n",
             where, b.anchor ? object_getClassName(b.anchor) : "?",
             b.glass.ready?1:0, b.glass.hidden?1:0, (double)b.glass.alpha,
             b.containerAttached?1:0, b.presentationFollowing?1:0,
+            b.module?1:0, b.glass.superview?1:0, b.sliderOwner?1:0,
+            b.geometrySynchronized?1:0, b.replace?1:0, b.inside?1:0,
             b.glass.bounds.size.width, b.glass.bounds.size.height,
             b.glass.frame.origin.x, b.glass.frame.origin.y,
             b.anchor.bounds.size.width, b.anchor.bounds.size.height);

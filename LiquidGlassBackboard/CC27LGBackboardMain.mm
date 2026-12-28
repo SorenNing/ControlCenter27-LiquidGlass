@@ -130,7 +130,9 @@ static bool MatchesSurfaceBoundsAt(const void *surface, ptrdiff_t offset,
 static bool MatchesSurfaceBoundsPairAt(const void *srcSurface, NSUInteger srcTexW, NSUInteger srcTexH,
                                        const void *dstSurface, NSUInteger dstTexW, NSUInteger dstTexH,
                                        ptrdiff_t offset,
-                                       SurfaceRect *outSrc, SurfaceRect *outDst) {
+                                       SurfaceRect *outSrc, SurfaceRect *outDst,
+                                       int32_t *outWorldX = nullptr,
+                                       int32_t *outWorldY = nullptr) {
     SurfaceRect s{}, d{};
     int32_t sx = 0, sy = 0, dx = 0, dy = 0;
     if (!MatchesSurfaceBoundsAt(srcSurface, offset, srcTexW, srcTexH, &s, &sx, &sy) ||
@@ -142,13 +144,17 @@ static bool MatchesSurfaceBoundsPairAt(const void *srcSurface, NSUInteger srcTex
     if (diffX < -512 || diffX > 512 || diffY < -512 || diffY > 512) return false;
     if (outSrc) *outSrc = s;
     if (outDst) *outDst = d;
+    if (outWorldX) *outWorldX = dx;
+    if (outWorldY) *outWorldY = dy;
     return true;
 }
 
 static ptrdiff_t ResolveSurfaceBoundsPair(const void *srcSurface, NSUInteger srcTexW, NSUInteger srcTexH,
                                           const void *dstSurface, NSUInteger dstTexW, NSUInteger dstTexH,
                                           ptrdiff_t maxTextureOffset,
-                                          SurfaceRect *outSrc, SurfaceRect *outDst) {
+                                          SurfaceRect *outSrc, SurfaceRect *outDst,
+                                          int32_t *outWorldX = nullptr,
+                                          int32_t *outWorldY = nullptr) {
     *outSrc = {0, 0, (uint64_t)srcTexW, (uint64_t)srcTexH};
     *outDst = {0, 0, (uint64_t)dstTexW, (uint64_t)dstTexH};
     const ptrdiff_t maxOffset = maxTextureOffset - 24;
@@ -160,7 +166,7 @@ static ptrdiff_t ResolveSurfaceBoundsPair(const void *srcSurface, NSUInteger src
         if (locked <= maxOffset &&
             MatchesSurfaceBoundsPairAt(srcSurface, srcTexW, srcTexH,
                                        dstSurface, dstTexW, dstTexH,
-                                       locked, &s, &d)) {
+                                       locked, &s, &d, outWorldX, outWorldY)) {
             *outSrc = s;
             *outDst = d;
             return locked;
@@ -207,7 +213,7 @@ static ptrdiff_t ResolveSurfaceBoundsPair(const void *srcSurface, NSUInteger src
         SurfaceRect s{}, d{};
         if (MatchesSurfaceBoundsPairAt(srcSurface, srcTexW, srcTexH,
                                        dstSurface, dstTexW, dstTexH,
-                                       chosen, &s, &d)) {
+                                       chosen, &s, &d, outWorldX, outWorldY)) {
             *outSrc = s;
             *outDst = d;
             return chosen;
@@ -231,28 +237,43 @@ static void RunStockPass(const RenderCall &a) {
 }
 
 
-// DIAGNOSTIC (2.1.10): throttled render-geometry log. Records when the
+// DIAGNOSTIC (2.1.11): throttled render-geometry log. Records when the
 // resolved rect/texture geometry tuple changes, at most ~20 lines/sec,
 // capped file. Remove once the flicker/separation evidence is in.
-static void C27LGDiagLogRender(ptrdiff_t boundsOff, uint64_t rectW, uint64_t rectH,
+// 2.1.11: /var/mobile/Documents is NOT writable from backboardd (2.1.10
+// produced zero BB lines while SB lines landed). The guard/probe files
+// prove /var/mobile/Library/Accessibility is writable from this process.
+static void C27LGDiagLogLine(const char *line) {
+    FILE *fp = fopen("/var/mobile/Library/Accessibility/c27lg-diag-bb.log", "a");
+    if (!fp) return;
+    fputs(line, fp);
+    fclose(fp);
+}
+static void C27LGDiagLogRender(ptrdiff_t boundsOff, const SurfaceRect &dstRect,
+                               const SurfaceRect &srcRect, int32_t worldX, int32_t worldY,
                                NSUInteger dstW, NSUInteger dstH,
                                NSUInteger srcW, NSUInteger srcH, bool coversFull) {
     static uint64_t lastKey = 0; static double lastWrite = 0; static long lines = 0;
+    uint64_t rectW = dstRect.width, rectH = dstRect.height;
     uint64_t key = rectW*1000003ULL ^ rectH*1000033ULL ^ (uint64_t)dstW*1000037ULL ^
-                   (uint64_t)dstH*1000039ULL ^ (uint64_t)(boundsOff+2)*1000081ULL ^ (coversFull?7ULL:0ULL);
+                   (uint64_t)dstH*1000039ULL ^ (uint64_t)(boundsOff+2)*1000081ULL ^ (coversFull?7ULL:0ULL) ^
+                   (uint64_t)(uint32_t)worldX*1000093ULL ^ (uint64_t)(uint32_t)worldY*1000099ULL;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     double now = ts.tv_sec + ts.tv_nsec/1e9;
     if (key == lastKey && now - lastWrite < 1.0) return;
     if (now - lastWrite < 0.05) return;
     lastKey = key; lastWrite = now;
     if (++lines > 20000) return;
-    FILE *fp = fopen("/var/mobile/Documents/c27lg-diag.log", "a");
-    if (!fp) return;
-    fprintf(fp, "BB t=%.3f off=%ld rect=%llux%llu dstTex=%lux%lu srcTex=%lux%lu coversFull=%d\n",
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+             "BB t=%.3f off=%ld rect=%llux%llu srcRect=%llux%llu world=%d,%d "
+             "dstTex=%lux%lu srcTex=%lux%lu coversFull=%d\n",
             now, (long)boundsOff, (unsigned long long)rectW, (unsigned long long)rectH,
+            (unsigned long long)srcRect.width, (unsigned long long)srcRect.height,
+            worldX, worldY,
             (unsigned long)dstW, (unsigned long)dstH,
             (unsigned long)srcW, (unsigned long)srcH, coversFull?1:0);
-    fclose(fp);
+    C27LGDiagLogLine(buf);
 }
 
 static void ExecuteRender(const RenderCall &a, Route route) {
@@ -279,10 +300,16 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     const ptrdiff_t minTexOff = gLayout.sourceTextureOffset < gLayout.destinationTextureOffset
         ? gLayout.sourceTextureOffset : gLayout.destinationTextureOffset;
     SurfaceRect srcRect{}, dstRect{};
+    int32_t diagWorldX = 0, diagWorldY = 0;
     ptrdiff_t diagBoundsOff = ResolveSurfaceBoundsPair(a.surface, srcW, srcH,
                                    destSurface, dstW, dstH,
-                                   minTexOff, &srcRect, &dstRect);
+                                   minTexOff, &srcRect, &dstRect,
+                                   &diagWorldX, &diagWorldY);
 
+    C27LGDiagLogRender(diagBoundsOff, dstRect, srcRect, diagWorldX, diagWorldY,
+                       dstW, dstH, srcW, srcH,
+                       dstRect.x == 0 && dstRect.y == 0 &&
+                       dstRect.width == dstW && dstRect.height == dstH);
     const MTLTextureUsage srcUsage = source.usage;
     if (srcUsage != MTLTextureUsageUnknown && !(srcUsage & MTLTextureUsageShaderRead)) return;
     const MTLTextureUsage dstUsage = destination.usage;
@@ -327,8 +354,6 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     req.isDark = route.isDark;
     req.isRegular = CC27LGSlotIsRegular(route.slot);
 
-    C27LGDiagLogRender(diagBoundsOff, dstRect.width, dstRect.height, dstW, dstH,
-                       srcW, srcH, req.coversFullDestination);
     (void)LGBackboardRenderGlass(device, nil,
                                  kCC27EmbeddedMetallib, kCC27EmbeddedMetallibSize,
                                  command, source, destination, &req);
@@ -558,6 +583,8 @@ __attribute__((constructor)) static void C27LiquidBackboardInit() {
         if (![NSProcessInfo.processInfo.processName isEqualToString:@"backboardd"] &&
             ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.backboardd"]) return;
         gOsMajor = static_cast<unsigned>(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion);
+        { char buf[128]; snprintf(buf, sizeof(buf), "BB start pid=%d os=%u\n", getpid(), gOsMajor);
+          C27LGDiagLogLine(buf); }
         if (gOsMajor < 15) return;
         if (!allowStartup()) { publishReady(CC27LG_READY_OFF); return; }
         if (!GFBackboardResolveSymbols(&gSymbols, gOsMajor) || !gSymbols.filterTableSlot ||
