@@ -105,9 +105,12 @@ final class LGBackboardUIBridge {
         layer.allowsEdgeAntialiasing = true
         Self.safeSet(layer, "scale", "setScale:", NSNumber(value: 1.0))
         Self.safeSet(layer, "enabled", "setEnabled:", NSNumber(value: true))
-        // Keep the entire padded plate for the filter, even when only a sliver
-        // is on screen. The scroll view/window still clips the final output.
-        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: true))
+        // Must stay false: with true the padded plate renders outside the
+        // screen clip, so while paging the next page's glass shows at the
+        // bottom edge ahead of its (clipped) module content -- a detached
+        // glass slab separated from the module. The host additionally hides
+        // glass whose anchor is fully outside the scroll visible rect.
+        Self.safeSet(layer, "ignoresScreenClip", "setIgnoresScreenClip:", NSNumber(value: false))
         Self.safeSet(layer, "marginWidth", "setMarginWidth:", NSNumber(value: 0.0))
         Self.safeSet(layer, "zoom", "setZoom:", NSNumber(value: 0.0))
         Self.safeSet(layer, "allowsInPlaceFiltering", "setAllowsInPlaceFiltering:", NSNumber(value: false))
@@ -292,6 +295,11 @@ final class LGGlassSurface: UIView {
         var lastRadius: CGFloat = -999
         var lastRegular: Bool = true
         var lastDark: Bool = false
+        // makeBackdropLayer creates the layer enabled. Cache the last value we
+        // wrote so layout churn never re-sets `enabled` with the same value:
+        // a redundant private setEnabled: can restart backdrop capture and
+        // flash one unfiltered/transparent frame during expand/collapse.
+        var lastEnabled: Bool = true
     }
     private var nativeUnits: [NativeGlassUnit] = []
     private(set) var isUsingNativeBackboard: Bool = false
@@ -307,12 +315,24 @@ final class LGGlassSurface: UIView {
     }
     var nativePadPt: CGFloat { Self.nativeBackboardPadPt }
 
+    /// Write CABackdropLayer.enabled only on an actual change, inside a
+    /// no-actions transaction so the toggle can never present on its own
+    /// ahead of the geometry/visibility change that caused it.
+    private func setNativeBackdropEnabled(_ enabled: Bool, unitIndex i: Int) {
+        guard nativeUnits.indices.contains(i), nativeUnits[i].lastEnabled != enabled else { return }
+        nativeUnits[i].lastEnabled = enabled
+        let layer = nativeUnits[i].backdropLayer
+        guard layer.responds(to: NSSelectorFromString("setEnabled:")) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.setValue(NSNumber(value: enabled), forKey: "enabled")
+        CATransaction.commit()
+    }
+
     private func applyNativeBackdropSuspension() {
         let enabled = !nativeBackdropSuspended
-        for u in nativeUnits {
-            if u.backdropLayer.responds(to: NSSelectorFromString("setEnabled:")) {
-                u.backdropLayer.setValue(NSNumber(value: enabled), forKey: "enabled")
-            }
+        for i in nativeUnits.indices {
+            setNativeBackdropEnabled(enabled, unitIndex: i)
         }
     }
 
@@ -628,9 +648,9 @@ final class LGGlassSurface: UIView {
                     nativeUnits[i].lastFilterName = fName
                 }
             }
-            if unit.backdropLayer.responds(to: NSSelectorFromString("setEnabled:")) {
-                unit.backdropLayer.setValue(NSNumber(value: !nativeBackdropSuspended), forKey: "enabled")
-            }
+            // Only on change: this runs from layoutSubviews, and re-setting
+            // the same enabled value every layout can restart capture.
+            setNativeBackdropEnabled(!nativeBackdropSuspended, unitIndex: i)
         }
         CATransaction.commit()
 

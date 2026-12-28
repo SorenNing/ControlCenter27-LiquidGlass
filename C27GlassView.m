@@ -33,6 +33,7 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     BOOL _hasPresented;
     BOOL _inTransition;
     CGFloat _transitionRadius;
+    NSUInteger _detachGeneration;
 }
 @end
 
@@ -62,10 +63,22 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
 
     __weak C27GlassView *weakSelf = self;
     _surface = [C27LGSurfaceBridge createSurfaceWithOnPresent:^{
-        C27GlassView *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        strongSelf->_hasPresented = YES;
-        [strongSelf c27UpdateReadyState];
+        // The surface reports "presented" synchronously after configuring
+        // its CABackdropLayer, but backboard capture of that first frame is
+        // asynchronous. Becoming ready in the same turn makes the host mask
+        // the native material and unhide glass whose backdrop has not been
+        // captured yet: one transparent/bright frame, i.e. the expand/
+        // collapse flash. Defer readiness one main-queue turn so the
+        // backdrop captures while the native material is still showing,
+        // then hand off. _hasPresented is set even if momentarily detached
+        // (reparent); ready itself still requires a window, and a real
+        // detach queued after this block clears it again.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            C27GlassView *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf->_hasPresented = YES;
+            [strongSelf c27UpdateReadyState];
+        });
     }];
     if (_surface) {
         _surface.userInteractionEnabled = NO;
@@ -104,11 +117,22 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     CGRect b = self.bounds;
     BOOL valid = isfinite(b.size.width) && isfinite(b.size.height) &&
                  b.size.width >= 2.0 && b.size.height >= 2.0;
-    if (!valid || !self.window) {
+    if (!self.window) {
+        // Transient detach (reparent during expand/collapse): didMoveToWindow
+        // defers the ready reset one turn; do not revoke readiness here or
+        // the host unmasks the native material for a frame.
+        return;
+    }
+    if (!valid) {
         [self c27SetReady:NO];
         return;
     }
-    BOOL effectiveSuspended = _glassBackdropSuspended || self.hidden || self.alpha <= 0.005;
+    // Only the host's explicit off-screen/occluded suspension may disable
+    // the backdrop. hidden/alpha transients during expand/collapse must
+    // not toggle CABackdropLayer.enabled: re-enabling it cold-starts
+    // capture and flashes. A hidden layer is skipped by the compositor
+    // anyway, so keeping it enabled costs no visible frame.
+    BOOL effectiveSuspended = _glassBackdropSuspended;
     // During initial prewarm, C27GlassHost keeps b.glass.hidden = YES until ready == YES.
     // Never suspend before first presentation so the surface can present and fire readinessChanged.
     if (!_hasPresented) {
@@ -163,7 +187,8 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
 
 - (void)c27SyncBackdropActive {
     if (!_surface) return;
-    BOOL effectiveSuspended = _glassBackdropSuspended || self.hidden || self.alpha <= 0.005;
+    // See c27SyncSurfaceForce: hidden/alpha must not toggle the backdrop.
+    BOOL effectiveSuspended = _glassBackdropSuspended;
     if (!_hasPresented && self.window && self.bounds.size.width >= 2.0 && self.bounds.size.height >= 2.0) {
         effectiveSuspended = NO;
     }
@@ -173,11 +198,26 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.window) {
+        _detachGeneration++;
         [self c27SyncSurfaceForce:YES];
     } else {
-        if (_surface) [C27LGSurfaceBridge pauseSurface:_surface];
-        _hasPresented = NO;
-        [self c27SetReady:NO];
+        // Expand/collapse reparents the glass synchronously (remove +
+        // insert in the same turn). Pausing and revoking readiness on the
+        // nil half of that move makes the host restore the native material
+        // and hide the glass, then swap back on insert: a one-frame flash.
+        // Defer the teardown one turn and cancel it if we are back in a
+        // window by then; a real detach is invisible in the meantime.
+        NSUInteger generation = ++_detachGeneration;
+        __weak C27GlassView *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            C27GlassView *strongSelf = weakSelf;
+            if (!strongSelf || strongSelf->_detachGeneration != generation ||
+                strongSelf.window) return;
+            if (strongSelf->_surface)
+                [C27LGSurfaceBridge pauseSurface:strongSelf->_surface];
+            strongSelf->_hasPresented = NO;
+            [strongSelf c27SetReady:NO];
+        });
     }
 }
 

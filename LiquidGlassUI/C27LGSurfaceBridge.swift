@@ -54,8 +54,13 @@ final class C27LGSurfaceBridge: NSObject {
     @objc(setSuspended:forSurface:)
     static func setSuspended(_ suspended: Bool, forSurface view: UIView) {
         guard let surface = view as? LGGlassSurface else { return }
+        // This is called from visibility sync on nearly every refresh.
+        // Re-rendering (and re-touching the backdrop layer) when nothing
+        // changed is exactly the churn that flashes during expand/collapse;
+        // only a suspended -> active transition needs a fresh frame.
+        let wasSuspended = surface.nativeBackdropSuspended
         surface.nativeBackdropSuspended = suspended
-        if !suspended && surface.window != nil && !surface.bounds.isEmpty {
+        if wasSuspended && !suspended && surface.window != nil && !surface.bounds.isEmpty {
             surface.renderFrame(forceCapture: false)
         }
     }

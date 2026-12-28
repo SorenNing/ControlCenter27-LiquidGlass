@@ -123,7 +123,10 @@ fallback = (ROOT / 'LiquidGlassUI/LiquidGlassEngine.swift').read_text()
 assert native.count('r[LG_BLUR] = 0.18f;') == 1
 assert 'r[Int(LG_BLUR)] = 0.18' in fallback.split('static func makeClear(', 1)[1].split('static func makeLifted(', 1)[0]
 assert 'setIgnoresScreenClip:' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text()
-assert 'NSNumber(value: true)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
+# ignoresScreenClip must stay false: true let the padded plate render outside
+# the screen clip, so the next page's glass peeked in at the bottom edge
+# ahead of its clipped module content while paging (detached slab).
+assert 'NSNumber(value: false)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
 host = (ROOT / 'C27GlassHost.m').read_text()
 backboard_main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
 assert 'req.fullWidthPx = req.widthPx;' in backboard_main
