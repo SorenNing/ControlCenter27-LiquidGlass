@@ -76,6 +76,20 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
 
 - (void)c27SetReady:(BOOL)ready {
     if (_ready == ready) return;
+    if (ready && !_ready) {
+        // Defer the first ready signal by one runloop tick so the GPU has
+        // committed at least one rendered frame before the host shows the plate.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_ready) return;
+            [self willChangeValueForKey:@"ready"];
+            self->_ready = YES;
+            [self didChangeValueForKey:@"ready"];
+            if (self->_readinessChanged) {
+                self->_readinessChanged(self);
+            }
+        });
+        return;
+    }
     [self willChangeValueForKey:@"ready"];
     _ready = ready;
     [self didChangeValueForKey:@"ready"];

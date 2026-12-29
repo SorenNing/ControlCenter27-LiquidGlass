@@ -301,87 +301,108 @@ static void C27GlassDetach(C27GlassBinding *b) {
     [bindings removeObject:b];
 }
 static void C27GlassApplyVisibility(C27GlassBinding *b) {
-    UIView *a=b.anchor;
-    if (!a || !b.module || !b.glass.superview || !b.glass.ready ||
-        (b.sliderOwner && !b.geometrySynchronized)) {
-        C27GlassRestoreMask(b);
-        C27SliderUpdateColorLease(b);
-        if (!b.glass.hidden) b.glass.hidden=YES;
-        return;
-    }
-    C27SliderUpdateColorLease(b);
-    // Do not hand a material back during transient native alpha/hidden values.
-    // Reapply only our own mask and never overwrite a native replacement mask.
-    if (b.replace && b.glass.ready && (!b.blank || a.layer.mask!=b.blank)) {
-        if (a.layer.mask && a.layer.mask!=b.blank) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    @try {
+        UIView *a=b.anchor;
+        // If the anchor is in a scroll view and clearly off-screen, keep the
+        // glass plate hidden so it does not float detached during page transitions.
+        BOOL offscreen = NO;
+        if (a && a.window) {
+            UIScrollView *scroll = nil;
+            for (UIView *v = a.superview; v; v = v.superview) {
+                if ([v isKindOfClass:UIScrollView.class]) { scroll = (UIScrollView *)v; break; }
+                if (C27GlassIs(v, "C27Shell")) break;
+            }
+            if (scroll && [a isDescendantOfView:scroll]) {
+                CGRect frameInScroll = [a convertRect:a.bounds toView:scroll];
+                CGRect vis = CGRectInset((CGRect){scroll.contentOffset, scroll.bounds.size}, -24.0, -120.0);
+                offscreen = !CGRectIsEmpty(frameInScroll) && !CGRectIntersectsRect(vis, frameInScroll);
+            }
+        }
+        if (!a || !b.module || !b.glass.superview || !b.glass.ready || offscreen ||
+            (b.sliderOwner && !b.geometrySynchronized)) {
+            C27GlassRestoreMask(b);
+            C27SliderUpdateColorLease(b);
             if (!b.glass.hidden) b.glass.hidden=YES;
             return;
         }
-        b.originalMask=a.layer.mask;
-        if (!b.blank) b.blank=[CALayer layer];
-        b.blank.bounds=CGRectZero;
-        b.blank.contents=nil;
-        a.layer.mask=b.blank;
-        b.ownsMask=(a.layer.mask==b.blank);
-    }
-    if (b.ownsMask && b.blank && a.layer.mask==b.blank) {
-        BOOL savedFlag=b.pausedBackdrop, savedEnabled=b.originalBackdropEnabled;
-        C27GlassSetBackdropPaused(a,YES,&savedFlag,&savedEnabled);
-        b.pausedBackdrop=savedFlag; b.originalBackdropEnabled=savedEnabled;
-    }
-    if (b.inside) {
-        if (b.glass.hidden) b.glass.hidden=NO;
-        if (b.glass.layer.opacity!=1) b.glass.layer.opacity=1;
-        if (b.nativeOpacityAnimation) {
-            [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
-            b.nativeOpacityAnimation=nil;
+        C27SliderUpdateColorLease(b);
+        // Do not hand a material back during transient native alpha/hidden values.
+        // Reapply only our own mask and never overwrite a native replacement mask.
+        if (b.replace && b.glass.ready && (!b.blank || a.layer.mask!=b.blank)) {
+            if (a.layer.mask && a.layer.mask!=b.blank) {
+                if (!b.glass.hidden) b.glass.hidden=YES;
+                return;
+            }
+            b.originalMask=a.layer.mask;
+            if (!b.blank) b.blank=[CALayer layer];
+            b.blank.bounds=CGRectZero;
+            b.blank.contents=nil;
+            a.layer.mask=b.blank;
+            b.ownsMask=(a.layer.mask==b.blank);
         }
-        [b.glass c27SyncBackdropActive];
-        return;
-    }
-    UIView *roundButton=a.superview;
-    if (C27GlassIs(b.module,"C27ConnectivityView") && C27GlassIs(roundButton,"C27RoundButton") &&
-        [roundButton isKindOfClass:UIControl.class] && a==C27GlassIvar(roundButton,"_normalBackground")) {
-        UIControl *control=(UIControl *)roundButton;
-        BOOL desiredHidden=roundButton.hidden || control.selected || !b.glass.ready;
+        if (b.ownsMask && b.blank && a.layer.mask==b.blank) {
+            BOOL savedFlag=b.pausedBackdrop, savedEnabled=b.originalBackdropEnabled;
+            C27GlassSetBackdropPaused(a,YES,&savedFlag,&savedEnabled);
+            b.pausedBackdrop=savedFlag; b.originalBackdropEnabled=savedEnabled;
+        }
+        if (b.inside) {
+            if (b.glass.hidden) b.glass.hidden=NO;
+            if (b.glass.layer.opacity!=1) b.glass.layer.opacity=1;
+            if (b.nativeOpacityAnimation) {
+                [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
+                b.nativeOpacityAnimation=nil;
+            }
+            [b.glass c27SyncBackdropActive];
+            return;
+        }
+        UIView *roundButton=a.superview;
+        if (C27GlassIs(b.module,"C27ConnectivityView") && C27GlassIs(roundButton,"C27RoundButton") &&
+            [roundButton isKindOfClass:UIControl.class] && a==C27GlassIvar(roundButton,"_normalBackground")) {
+            UIControl *control=(UIControl *)roundButton;
+            BOOL desiredHidden=roundButton.hidden || control.selected || !b.glass.ready || offscreen;
+            if (b.glass.hidden!=desiredHidden) b.glass.hidden=desiredHidden;
+            CALayer *controlLayer=roundButton.layer.presentationLayer ?: roundButton.layer;
+            if (b.glass.layer.opacity!=controlLayer.opacity) b.glass.layer.opacity=controlLayer.opacity;
+            if (b.nativeOpacityAnimation) {
+                [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
+                b.nativeOpacityAnimation=nil;
+            }
+            [b.glass c27SyncBackdropActive];
+            return;
+        }
+        if (b.sliderTrack) {
+            UIView *owner=a.superview;
+            while (owner && owner!=b.module && !C27GlassSliderView(owner) &&
+                   !C27GlassIs(owner,"MRUContinuousSliderView")) owner=owner.superview;
+            BOOL desiredHidden=!b.geometrySynchronized || (owner && owner.hidden) || !b.glass.ready || offscreen;
+            if (b.glass.hidden!=desiredHidden) b.glass.hidden=desiredHidden;
+            if (b.glass.layer.opacity!=1.0f) b.glass.layer.opacity=1.0f;
+            if (b.nativeOpacityAnimation) {
+                [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
+                b.nativeOpacityAnimation=nil;
+            }
+            [b.glass c27SyncBackdropActive];
+            return;
+        }
+        BOOL desiredHidden=a.hidden || !b.glass.ready || offscreen;
         if (b.glass.hidden!=desiredHidden) b.glass.hidden=desiredHidden;
-        CALayer *controlLayer=roundButton.layer.presentationLayer ?: roundButton.layer;
-        if (b.glass.layer.opacity!=controlLayer.opacity) b.glass.layer.opacity=controlLayer.opacity;
-        if (b.nativeOpacityAnimation) {
+        if (b.glass.layer.opacity!=a.layer.opacity) b.glass.layer.opacity=a.layer.opacity;
+        CAAnimation *animation=[a.layer animationForKey:@"opacity"];
+        if (animation && animation!=b.nativeOpacityAnimation) {
+            CAAnimation *copy=[animation copy];
+            copy.delegate=nil;
+            [b.glass.layer addAnimation:copy forKey:@"c27.native.opacity"];
+            b.nativeOpacityAnimation=animation;
+        } else if (!animation && b.nativeOpacityAnimation) {
             [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
             b.nativeOpacityAnimation=nil;
         }
         [b.glass c27SyncBackdropActive];
-        return;
+    } @finally {
+        [CATransaction commit];
     }
-    if (b.sliderTrack) {
-        UIView *owner=a.superview;
-        while (owner && owner!=b.module && !C27GlassSliderView(owner) &&
-               !C27GlassIs(owner,"MRUContinuousSliderView")) owner=owner.superview;
-        BOOL desiredHidden=!b.geometrySynchronized || (owner && owner.hidden) || !b.glass.ready;
-        if (b.glass.hidden!=desiredHidden) b.glass.hidden=desiredHidden;
-        if (b.glass.layer.opacity!=1.0f) b.glass.layer.opacity=1.0f;
-        if (b.nativeOpacityAnimation) {
-            [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
-            b.nativeOpacityAnimation=nil;
-        }
-        [b.glass c27SyncBackdropActive];
-        return;
-    }
-    BOOL desiredHidden=a.hidden || !b.glass.ready;
-    if (b.glass.hidden!=desiredHidden) b.glass.hidden=desiredHidden;
-    if (b.glass.layer.opacity!=a.layer.opacity) b.glass.layer.opacity=a.layer.opacity;
-    CAAnimation *animation=[a.layer animationForKey:@"opacity"];
-    if (animation && animation!=b.nativeOpacityAnimation) {
-        CAAnimation *copy=[animation copy];
-        copy.delegate=nil;
-        [b.glass.layer addAnimation:copy forKey:@"c27.native.opacity"];
-        b.nativeOpacityAnimation=animation;
-    } else if (!animation && b.nativeOpacityAnimation) {
-        [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
-        b.nativeOpacityAnimation=nil;
-    }
-    [b.glass c27SyncBackdropActive];
 }
 @implementation C27GlassBinding
 - (void)dealloc {
@@ -1266,8 +1287,15 @@ void C27GlassEndPresentation(void) {
     c27SuspendBackgroundDuringExpand=NO;
     c27LastScrollSuspendY=CGFLOAT_MAX;
     pendingCoalesced=NO;
-    // Called before native dismiss cleanup. Defer detach one main-queue turn;
-    // if a new presentation already began, keep the same live bindings.
+    // Hide immediately so no glass plate lingers after the shell dismisses.
+    // A delayed detach alone leaves glass on screen for one extra runloop tick.
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (C27GlassBinding *b in bindings.allObjects) {
+        if (!b.glass.hidden) b.glass.hidden = YES;
+    }
+    [CATransaction commit];
+    // Defer full cleanup one main-queue turn; if a new presentation already
+    // began, keep the same live bindings.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (C27FiveIsPresented()) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -1912,6 +1940,26 @@ static void C27GlassDragPress(id shell,SEL cmd,id module) {
 static void C27GlassScrollDidScroll(id shell,SEL cmd,UIScrollView *scrollView) {
     if (scrollDidScrollOriginal) ((void(*)(id,SEL,id))scrollDidScrollOriginal)(shell,cmd,scrollView);
     if (!NSThread.isMainThread || shell != C27FiveLiveShell() || ![scrollView isKindOfClass:UIScrollView.class]) return;
+    // Keep glass plates pinned to their anchors while the user is dragging/scrolling,
+    // so the plates do not drift behind during page transitions.
+    if (!refreshing) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        @try {
+            for (C27GlassBinding *b in bindings.allObjects) {
+                if (!b.anchor || !b.glass.superview || !b.module) continue;
+                if (b.panelHost) continue;
+                UIView *module=b.module;
+                UIView *anchor=b.anchor;
+                UIView *shellRoot=C27GlassIvar(shell,"_root");
+                if (!shellRoot || ![module isDescendantOfView:shellRoot]) continue;
+                // Skip anchors inside the currently expanding/collapsing module;
+                // their geometry is handled by the native clock/transition path.
+                id expanded=C27GlassIvar(shell,"_expandedModule");
+                if (expanded && anchor!=expanded && [anchor isDescendantOfView:expanded]) continue;
+                C27GlassApplyVisibility(b);
+            }
+        } @finally { [CATransaction commit]; }
+    }
     if (fabs(scrollView.contentOffset.y - c27LastScrollSuspendY) >= 40.0) {
         C27GlassUpdateBackdropSuspension(shell);
     }
@@ -1920,20 +1968,16 @@ static void C27GlassScrollDidEndDecel(id shell,SEL cmd,UIScrollView *scrollView)
     if (scrollDidEndDecelOriginal) ((void(*)(id,SEL,id))scrollDidEndDecelOriginal)(shell,cmd,scrollView);
     if (!NSThread.isMainThread || shell != C27FiveLiveShell()) return;
     C27GlassUpdateBackdropSuspension(shell);
-    if (c27PendingAfterScroll) {
-        c27PendingAfterScroll=NO;
-        C27GlassQueueCoalescedRefresh();
-    }
+    if (!refreshing) C27GlassRefreshModules(shell);
+    c27PendingAfterScroll=NO;
 }
 static void C27GlassScrollDidEndDrag(id shell,SEL cmd,UIScrollView *scrollView,BOOL decelerate) {
     if (scrollDidEndDragOriginal) ((void(*)(id,SEL,id,BOOL))scrollDidEndDragOriginal)(shell,cmd,scrollView,decelerate);
     if (!NSThread.isMainThread || shell != C27FiveLiveShell()) return;
     if (!decelerate) {
         C27GlassUpdateBackdropSuspension(shell);
-        if (c27PendingAfterScroll) {
-            c27PendingAfterScroll=NO;
-            C27GlassQueueCoalescedRefresh();
-        }
+        if (!refreshing) C27GlassRefreshModules(shell);
+        c27PendingAfterScroll=NO;
     }
 }
 static void C27GlassModuleSize(id view,SEL cmd,long long size) {
