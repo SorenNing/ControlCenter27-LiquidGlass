@@ -140,7 +140,17 @@ static void C27GlassEnsureShellBackdrop(id shell) {
 #import <notify.h>
 #import <objc/message.h>
 static CALayer *c27Input;
+static void C27InputEpoch(BOOL active) {
+    static int token;
+    static BOOL registered;
+    const char *name="com.ning.cc27lg.surface.191";
+    if (!registered) registered=notify_register_check(name,&token)==NOTIFY_STATUS_OK;
+    if (!registered) return;
+    uint64_t epoch=((uint64_t)(CACurrentMediaTime()*1000000.0)<<1) | (active?1:0);
+    if (!notify_set_state(token,epoch)) notify_post(name);
+}
 static void C27EndInput(void) {
+    if (c27Input) C27InputEpoch(NO);
     [c27Input removeFromSuperlayer]; c27Input=nil;
 }
 // One normalized visible rectangle per route; layer names never select a backdrop group.
@@ -183,6 +193,8 @@ static void C27RouteInput(NSArray<C27GlassBinding *> *front) {
         c27Input=tap;
     }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
+    if (c27Input.superlayer!=parent || !CGSizeEqualToSize(c27Input.bounds.size,area.size))
+        C27InputEpoch(YES);
     c27Input.frame=area;
     c27Input.zPosition=bg.layer.zPosition;
     NSArray *siblings=parent.sublayers;
