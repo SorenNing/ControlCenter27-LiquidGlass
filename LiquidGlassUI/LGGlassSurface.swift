@@ -26,7 +26,7 @@ private final class LGSurfaceRoute {
 
     @MainActor init?() {
         let used = Set(Self.owners.allObjects.map { $0.index })
-        guard let free = (0..<191).first(where: { !used.contains($0) }) else { return nil }
+        guard let free = (0..<192).first(where: { !used.contains($0) }) else { return nil }
         index = free
         guard name.withCString({ lg_notify_register_check($0, &token) }) == 0 else { return nil }
         Self.owners.add(self)
@@ -667,7 +667,6 @@ final class LGGlassSurface: UIView {
 
             if unit.lastFilterName != fName {
                 if let filter = bb.makeFilter(typeName: fName) {
-                    unit.backdropLayer.name = fName
                     unit.backdropLayer.filters = [filter]
                     nativeUnits[i].lastFilterName = fName
                 }
