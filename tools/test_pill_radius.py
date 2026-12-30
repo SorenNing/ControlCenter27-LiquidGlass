@@ -147,8 +147,10 @@ assert 'C27FillMaskBodyInset = 2.0 / 3.0' in (ROOT / 'C27FillMaskAnimation.h').r
 # no longer exists; UI and backboard must agree on Clear's sample padding.
 assert 'nativeBackboardPadPt: CGFloat = 15.0' in surface
 assert 'CC27LG_UI_GLASS_PAD_PT       15.0f' in (ROOT / 'LiquidGlassBackboard/CC27LGBackboardIPC.h').read_text()
-assert 'g.glassCornerRadius = a.bounds.size.width * 0.5' in host
-assert 'g.glassCornerRadius = b.compactRailRadius.doubleValue' in host
+assert 'MIN(g.bounds.size.width,g.bounds.size.height) * 0.5' in host
+assert 'compactRailRadius' not in host and '_transitionRadius' not in view
+assert '_glassCornerRadius = isfinite(radius)' in view
+assert 'C27SyncLocalSample(b,inExpanded ? c27BackdropVerifiedView : nil)' in host
 assert 'C27PillSliderReferenceView' in inc
 assert 'C27PillSliderFillView' in inc
 assert 'C27FillMaskState' in inc
@@ -175,6 +177,8 @@ assert '#include "C27GlassBackdrop.inc"' in host
 assert 'C27GlassInstallBackdropRecipe();' in host
 assert 'C27GlassEnsureShellBackdrop(shell);' in host
 assert 'C27BackdropRecipeName' in backdrop_inc
+assert 'insertSublayer:tap above:bg.layer' in backdrop_inc and 'below:bg.layer' not in backdrop_inc
+assert 'tap.frame=area' in backdrop_inc and 'tap.frame=parent.bounds' not in backdrop_inc
 assert 'c27LightBackdrop' in backdrop_inc and 'c27DarkBackdrop' in backdrop_inc
 assert 'UIUserInterfaceStyleDark' in backdrop_inc
 assert 'materialViewWithRecipeNamed:inBundle:options:initialWeighting:scaleAdjustment:' in backdrop_inc

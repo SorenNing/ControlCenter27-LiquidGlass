@@ -32,7 +32,6 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     BOOL _ready;
     BOOL _hasPresented;
     BOOL _inTransition;
-    CGFloat _transitionRadius;
 }
 @end
 
@@ -53,7 +52,6 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     _ready = NO;
     _hasPresented = NO;
     _inTransition = NO;
-    _transitionRadius = CGFLOAT_MAX;
     self.userInteractionEnabled = NO;
     self.opaque = NO;
     self.clipsToBounds = NO;
@@ -92,8 +90,12 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     [self c27SetReady:(valid && _hasPresented)];
 }
 
+- (NSArray<CALayer *> *)c27SamplingLayers {
+    return _surface ? [C27LGSurfaceBridge backdropLayersForSurface:_surface] : @[];
+}
+
 - (CGFloat)c27EffectiveCornerRadius {
-    CGFloat r = _inTransition ? _transitionRadius : _glassCornerRadius;
+    CGFloat r = _glassCornerRadius;
     if (!isfinite(r)) return CGFLOAT_MAX;
     if (r < 0.0) return 0.0;
     return r;
@@ -126,9 +128,7 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     CGFloat normalized = isfinite(glassCornerRadius) ? fmax(0.0, glassCornerRadius) : CGFLOAT_MAX;
     if (normalized == _glassCornerRadius) return;
     _glassCornerRadius = normalized;
-    if (!_inTransition) {
-        [self c27SyncSurfaceForce:NO];
-    }
+    [self c27SyncSurfaceForce:NO];
 }
 
 - (void)setGlassContinuousCorners:(BOOL)glassContinuousCorners {
@@ -185,7 +185,7 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
         return;
     }
     _inTransition = YES;
-    _transitionRadius = isfinite(radius) ? fmax(0.0, radius) : CGFLOAT_MAX;
+    _glassCornerRadius = isfinite(radius) ? fmax(0.0, radius) : CGFLOAT_MAX;
     if (!CGRectEqualToRect(self.bounds, bounds)) {
         self.bounds = bounds;
     }
@@ -194,7 +194,6 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
 
 - (void)endTransitionGeometry {
     _inTransition = NO;
-    _transitionRadius = CGFLOAT_MAX;
     [self c27SyncSurfaceForce:NO];
 }
 

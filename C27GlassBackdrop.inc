@@ -135,3 +135,60 @@ static void C27GlassEnsureShellBackdrop(id shell) {
     c27BackdropVerifiedView = fresh;
     c27BackdropVerifiedTarget = target;
 }
+
+// Pair a single active plate with its own local, post-material input.
+static BOOL C27PlaceLocalSample(C27GlassBinding *b, UIView *bg) {
+    if (!bg.window || bg.window!=b.glass.window || bg.hidden || bg.alpha<0.999 ||
+        ![C27BackdropRecipeName(bg) isEqualToString:c27BackdropVerifiedTarget]) return NO;
+    CALayer *parent=bg.layer.superlayer;
+    NSArray<CALayer *> *targets=[b.glass c27SamplingLayers];
+    if (!parent || targets.count!=1) return NO;
+    CALayer *dst=targets.firstObject, *branch=dst;
+    while (branch && branch.superlayer!=parent) branch=branch.superlayer;
+    if (!branch || branch==bg.layer || branch.zPosition<bg.layer.zPosition ||
+        (branch.zPosition==bg.layer.zPosition && [parent.sublayers indexOfObjectIdenticalTo:branch]<=
+         [parent.sublayers indexOfObjectIdenticalTo:bg.layer])) return NO;
+    CGRect area=[dst convertRect:dst.bounds toLayer:parent];
+    if (!C27GlassFiniteRect(area)) return NO;
+    CALayer *live=dst.presentationLayer, *root=parent.presentationLayer;
+    if (live && root) {
+        CGRect shown=[live convertRect:live.bounds toLayer:root];
+        if (C27GlassFiniteRect(shown)) area=CGRectUnion(area,shown);
+    }
+    area=CGRectIntersection(CGRectInset(area,-12,-12),parent.bounds);
+    if (!C27GlassFiniteRect(area) || !CGRectContainsRect(bg.layer.frame,area) ||
+        CGRectContainsRect(area,parent.bounds)) return NO;
+    if (![dst respondsToSelector:NSSelectorFromString(@"groupName")] ||
+        ![dst respondsToSelector:NSSelectorFromString(@"groupNamespace")]) return NO;
+    NSString *name=[dst valueForKey:@"groupName"], *space=[dst valueForKey:@"groupNamespace"];
+    if (!name.length || !space.length) return NO;
+    CALayer *tap=b.localSample;
+    if (!tap) {
+        tap=[NSClassFromString(@"CABackdropLayer") layer];
+        for (NSString *sel in @[@"setCaptureOnly:",@"captureOnly",@"setGroupName:",@"setGroupNamespace:",@"setScale:",@"setWindowServerAware:"]) {
+            if (![tap respondsToSelector:NSSelectorFromString(sel)]) return NO;
+        }
+        [tap setValue:@YES forKey:@"captureOnly"];
+        if (![[tap valueForKey:@"captureOnly"] boolValue]) return NO;
+        [tap setValue:@NO forKey:@"windowServerAware"];
+        [tap setValue:@1 forKey:@"scale"];
+        tap.contentsScale=bg.window.screen.scale;
+        b.localSample=tap;
+    }
+    [tap setValue:space forKey:@"groupNamespace"];
+    [tap setValue:name forKey:@"groupName"];
+    tap.frame=area;
+    tap.zPosition=bg.layer.zPosition;
+    if (tap.superlayer!=parent || [parent.sublayers indexOfObjectIdenticalTo:tap]<[parent.sublayers indexOfObjectIdenticalTo:bg.layer])
+        [parent insertSublayer:tap above:bg.layer];
+    return YES;
+}
+
+static void C27SyncLocalSample(C27GlassBinding *b, UIView *bg) {
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    if (!bg || !C27PlaceLocalSample(b,bg)) {
+        [b.localSample removeFromSuperlayer];
+        b.localSample=nil;
+    }
+    [CATransaction commit];
+}

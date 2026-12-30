@@ -37,6 +37,10 @@ static NSHashTable *bindings;
 static char bindingKey;
 static Class materialClass;
 
+@interface C27GlassView (SamplingAccess)
+- (NSArray<CALayer *> *)c27SamplingLayers;
+@end
+
 @interface C27GlassBinding : NSObject
 @property(nonatomic, weak) UIView *anchor;
 @property(nonatomic, weak) UIView *module;
@@ -48,7 +52,7 @@ static Class materialClass;
 @property(nonatomic, copy) void (^restoreOwnedAppearance)(void);
 @property(nonatomic, weak) UIView *shellRoot;
 @property(nonatomic, weak) UIView *sliderOwner;
-@property(nonatomic, strong) NSNumber *compactRailRadius;
+@property(nonatomic, strong) CALayer *localSample;
 @property(nonatomic, weak) UIView *panelHost;
 // Expanded controls may be reparented into the shell's separate background holder.
 @property(nonatomic, weak) UIView *expandedOptionOwner;
@@ -295,6 +299,8 @@ static void C27GlassDetach(C27GlassBinding *b) {
     if (b.restoreOwnedAppearance) b.restoreOwnedAppearance();
     b.restoreOwnedAppearance=nil;
     b.glass.readinessChanged=nil;
+    [b.localSample removeFromSuperlayer];
+    b.localSample=nil;
     [b.glass removeFromSuperview];
     if (b.anchor) objc_setAssociatedObject(b.anchor,&bindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [bindings removeObject:b];
@@ -921,6 +927,12 @@ static void C27GlassWalk(UIView *view, UIView *scope, BOOL slider,
     if (!view || depth>32 || !*budget || [view isKindOfClass:C27GlassView.class] ||
         !C27GlassVisibleInModule(view,scope)) return;
     if (C27GlassIs(view,"C27FocusButton")) return;
+    if (C27GlassIs(view,"C27ConnectivityView") && (C27PillViewIsExpanded(view) ||
+        C27FiveObject(C27GlassIvar(C27FiveLiveShell(),"_expandedModule"),sel_registerName("contentView"))==view)) {
+        for (C27GlassBinding *b in bindings.allObjects)
+            if (b.module==view || [b.anchor isDescendantOfView:view]) C27GlassDetach(b);
+        return;
+    }
     --*budget;
     // Options visitor already owns these plates (or reserved selected native
     // materials). Do not descend again and create a second nested plate.
@@ -1111,6 +1123,7 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
         C27GlassView *g = b.glass;
         if (!a || !g) continue;
         if (b.panelHost) {
+            if (b.localSample) C27SyncLocalSample(b,nil);
             g.glassBackdropSuspended = NO;
             continue;
         }
@@ -1126,22 +1139,11 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
                           ([expContent isKindOfClass:UIView.class] && [a isDescendantOfView:expContent]) ||
                           ([expContainer isKindOfClass:UIView.class] && [a isDescendantOfView:expContainer]));
         }
-        // Only the expanded vertical rails need a different resting radius.
-        // Preserve the compact value: endTransitionGeometry reads it again.
-        BOOL rail = NO;
-        if (inExpanded && !c27CollapsingExpanded && !finishingCollapse &&
-            (b.sliderOwner || b.sliderTrack) && a.bounds.size.height > a.bounds.size.width * 1.4 &&
-            C27GlassFiniteRect(a.bounds)) {
-            rail = C27GlassIs(expContent,"C27BrightnessView") || C27GlassIs(expContent,"C27VolumeView") ||
-                   C27GlassIs(b.sliderOwner,"CCUISteppedSliderView") || C27ExpandedTextSize(exp);
+        // Same capsule policy before, during and after reparenting.
+        if (b.sliderOwner && C27PillSliderShouldBeCapsule(b.sliderOwner) && C27GlassFiniteRect(g.bounds)) {
+            g.glassCornerRadius = MIN(g.bounds.size.width,g.bounds.size.height) * 0.5;
         }
-        if (rail) {
-            if (!b.compactRailRadius) b.compactRailRadius = @(g.glassCornerRadius);
-            g.glassCornerRadius = a.bounds.size.width * 0.5;
-        } else if (b.compactRailRadius) {
-            g.glassCornerRadius = b.compactRailRadius.doubleValue;
-            b.compactRailRadius = nil;
-        }
+        if (inExpanded || b.localSample) C27SyncLocalSample(b,inExpanded ? c27BackdropVerifiedView : nil);
         if (inExpanded) {
             g.glassBackdropSuspended = NO;
             continue;
