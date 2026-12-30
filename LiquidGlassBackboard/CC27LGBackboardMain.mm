@@ -33,6 +33,7 @@ struct Route {
     uint32_t slot;
     bool isDark;
     uint32_t width, height;
+    bool transitioning;
 };
 
 struct RenderLayout {
@@ -268,7 +269,7 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     req.heightPx = (float)dstRect.height;
     // Bottom clipping leaves the local top edge fixed. Require agreement on
     // the transverse axis so a simultaneous animated resize isn't a crop.
-    const bool bottomSlice = route.width && route.width + 2 >= dstRect.width &&
+    const bool bottomSlice = !route.transitioning && route.width && route.width + 2 >= dstRect.width &&
         route.width <= dstRect.width + 2 && route.height > dstRect.height + 2;
     req.fullWidthPx = bottomSlice ? (float)route.width : 0.0f;
     req.fullHeightPx = bottomSlice ? (float)route.height : 0.0f;
@@ -396,6 +397,7 @@ static bool isGlassFilter(void *filter, Route *route = nullptr) {
     route->height = (state >> 16) & 65535;
     route->slot = (state >> 32) & 255;
     route->isDark = (state >> 40) & 1;
+    route->transitioning = (state >> 41) & 1;
     return route->width && route->height && route->width <= 16384 && route->height <= 16384 &&
            (route->slot & 63) < CC27LG_UI_RADIUS_COUNT;
 }

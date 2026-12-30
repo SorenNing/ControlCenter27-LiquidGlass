@@ -23,12 +23,12 @@ final class C27LGSurfaceBridge: NSObject {
         return surface
     }
 
-    @objc(updateSurface:bounds:cornerRadius:suspended:forceRender:)
+    @objc(updateSurface:bounds:cornerRadius:suspended:forceRender:transitioning:)
     static func updateSurface(_ view: UIView,
                               bounds: CGRect,
                               cornerRadius: CGFloat,
                               suspended: Bool,
-                              forceRender: Bool) {
+                              forceRender: Bool, transitioning: Bool) {
         guard let surface = view as? LGGlassSurface else { return }
         let halfShort = min(bounds.width, bounds.height) * 0.5
         let effectiveRadius: CGFloat
@@ -38,6 +38,7 @@ final class C27LGSurfaceBridge: NSObject {
         } else {
             effectiveRadius = max(0.0, cornerRadius)
         }
+        surface.nativeGeometryTransition = transitioning
         surface.cornerRadiusValue = effectiveRadius
         surface.nativeBackdropSuspended = suspended
         if surface.frame != bounds {

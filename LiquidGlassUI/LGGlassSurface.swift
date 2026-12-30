@@ -158,7 +158,7 @@ final class LGBackboardUIBridge {
         return layer
     }
 
-    fileprivate func filterName(route: LGSurfaceRoute?, size: CGSize, isRegular: Bool, isDark: Bool, scale: CGFloat, radiusPt: CGFloat, isCapsule: Bool) -> String {
+    fileprivate func filterName(route: LGSurfaceRoute?, size: CGSize, transitioning: Bool, isRegular: Bool, isDark: Bool, scale: CGFloat, radiusPt: CGFloat, isCapsule: Bool) -> String {
         let rIdx: Int
         if isCapsule || radiusPt < 0 {
             rIdx = 0
@@ -178,7 +178,7 @@ final class LGBackboardUIBridge {
         let toneChar = isDark ? "d" : "l"
         let sc = (scale >= 2.5) ? 3 : 2
         let style = rIdx | (sc == 3 ? 64 : 0) | (isRegular ? 128 : 0) | (isDark ? 256 : 0)
-        if let name = route?.publish(size, scale: sc, style: style) { return name }
+        if let name = route?.publish(size, scale: sc, style: style | (transitioning ? 512 : 0)) { return name }
         return "com.ning.cc27lg.\(matChar).\(toneChar).\(sc).\(rIdx)"
     }
 
@@ -335,6 +335,7 @@ final class LGGlassSurface: UIView {
     }
     private var nativeUnits: [NativeGlassUnit] = []
     private(set) var isUsingNativeBackboard: Bool = false
+    var nativeGeometryTransition = false
     var nativeBackdropSuspended: Bool = false {
         didSet {
             if nativeBackdropSuspended != oldValue {
@@ -642,7 +643,7 @@ final class LGGlassSurface: UIView {
             let shape = targetShapes[i]
             let padded = shape.frame.insetBy(dx: -Self.nativeBackboardPadPt, dy: -Self.nativeBackboardPadPt)
             let fName = bb.filterName(
-                route: nativeUnits[i].route, size: padded.size,
+                route: nativeUnits[i].route, size: padded.size, transitioning: nativeGeometryTransition,
                 isRegular: isRegular,
                 isDark: isDark,
                 scale: scale,

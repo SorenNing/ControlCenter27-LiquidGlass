@@ -10,7 +10,7 @@
                bounds:(CGRect)bounds
          cornerRadius:(CGFloat)cornerRadius
             suspended:(BOOL)suspended
-          forceRender:(BOOL)forceRender;
+          forceRender:(BOOL)forceRender transitioning:(BOOL)transitioning;
 + (void)setSuspended:(BOOL)suspended forSurface:(UIView *)view;
 + (NSArray<CALayer *> *)backdropLayersForSurface:(UIView *)view;
 + (CGFloat)backdropPadPtForSurface:(UIView *)view;
@@ -118,7 +118,7 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
                                bounds:b
                          cornerRadius:[self c27EffectiveCornerRadius]
                             suspended:effectiveSuspended
-                          forceRender:forceRender];
+                          forceRender:forceRender transitioning:_inTransition];
     [self c27UpdateReadyState];
 }
 
