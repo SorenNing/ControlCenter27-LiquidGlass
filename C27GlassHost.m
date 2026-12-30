@@ -225,7 +225,6 @@ static BOOL C27GlassShellIsScrolling(id shell);
 static void C27GlassRefreshSingleModule(id shell, id module);
 static BOOL c27CollapsingExpanded;
 static __weak UIView *c27ClosingModule, *c27ClosingContent;
-static BOOL c27SuspendBackgroundDuringExpand;
 static CGFloat c27LastScrollSuspendY = CGFLOAT_MAX;
 static NSUInteger c27ExpandSuspendEpoch;
 static void C27GlassUpdateBackdropSuspension(id shell);
@@ -345,8 +344,8 @@ static void C27GlassApplyVisibility(C27GlassBinding *b) {
         UIControl *control=(UIControl *)roundButton;
         BOOL desiredHidden=roundButton.hidden || control.selected || !b.glass.ready;
         if (b.glass.hidden!=desiredHidden) b.glass.hidden=desiredHidden;
-        CALayer *controlLayer=roundButton.layer.presentationLayer ?: roundButton.layer;
-        if (b.glass.layer.opacity!=controlLayer.opacity) b.glass.layer.opacity=controlLayer.opacity;
+        // Already below roundButton: inherit its animated opacity exactly once.
+        if (b.glass.layer.opacity!=1) b.glass.layer.opacity=1;
         if (b.nativeOpacityAnimation) {
             [b.glass.layer removeAnimationForKey:@"c27.native.opacity"];
             b.nativeOpacityAnimation=nil;
@@ -1085,9 +1084,7 @@ static BOOL pending;
 static BOOL pendingCoalesced;
 static NSUInteger c27RefreshCoalesceGen;
 
-// Suspend CABackdropLayer / gaussian blur capture on off-screen paging cards
-// and on background grid cards occluded behind an expanded module, so backboardd
-// never runs 20-35 invisible full-screen blur passes per frame.
+// Throttle only offscreen cards. A presentation may still be fading or moving.
 static void C27GlassUpdateBackdropSuspension(id shell) {
     if (!NSThread.isMainThread || !shell || !bindings.count) return;
     UIScrollView *scroll = C27GlassIvar(shell, "_scrollView");
@@ -1102,8 +1099,6 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
     UIView *expContent = [exp isKindOfClass:UIView.class] ? C27FiveObject(exp, sel_registerName("contentView")) : nil;
     if (!expContent && c27CollapsingExpanded && exp==c27ClosingModule) expContent=c27ClosingContent;
     UIView *expContainer = C27GlassIvar(shell, "_expandedContainer");
-    BOOL suspendOccluded = c27SuspendBackgroundDuringExpand && !finishingCollapse &&
-                           [exp isKindOfClass:UIView.class];
     UIView *brightnessHolder=nil, *brightnessOptions=nil;
     if (C27GlassIs(expContent,"C27BrightnessView")) {
         UIView *holder=C27GlassIvar(expContent,"_holder");
@@ -1151,13 +1146,16 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
             g.glassBackdropSuspended = NO;
             continue;
         }
-        if (suspendOccluded && (!hasScroll || [a isDescendantOfView:scroll])) {
-            g.glassBackdropSuspended = YES;
-            continue;
-        }
         if (hasScroll && [a isDescendantOfView:scroll]) {
             CGRect frameInScroll = [a convertRect:a.bounds toView:scroll];
             BOOL offscreen = !CGRectIsEmpty(frameInScroll) && !CGRectIntersectsRect(vis, frameInScroll);
+            if (offscreen) {
+                CALayer *live=a.layer.presentationLayer, *viewport=scroll.layer.presentationLayer;
+                if (live && viewport) {
+                    CGRect shown=[live convertRect:live.bounds toLayer:viewport];
+                    if (CGRectIntersectsRect(CGRectInset(viewport.bounds,-24,-120),shown)) offscreen=NO;
+                }
+            }
             g.glassBackdropSuspended = offscreen;
         } else {
             g.glassBackdropSuspended = NO;
@@ -1263,7 +1261,6 @@ void C27GlassEndPresentation(void) {
     c27RefreshCoalesceGen++;
     c27ExpandSuspendEpoch++;
     c27CollapsingExpanded=NO;
-    c27SuspendBackgroundDuringExpand=NO;
     c27LastScrollSuspendY=CGFLOAT_MAX;
     pendingCoalesced=NO;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1542,7 +1539,6 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
     // Arm before native setters execute inside the still-uncommitted animator.
     c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
-    c27SuspendBackgroundDuringExpand = YES;
     const NSUInteger expandEpoch = ++c27ExpandSuspendEpoch;
     C27SliderBeginShellTransition(shell,module);
     UIView *expContent = C27FiveObject(module, sel_registerName("contentView"));
@@ -1833,7 +1829,6 @@ static void C27GlassCollapse(id shell,SEL cmd) {
     c27ClosingModule=collapsingModule;
     c27ClosingContent=C27FiveObject(collapsingModule,sel_registerName("contentView"));
     c27CollapsingExpanded = YES;
-    c27SuspendBackgroundDuringExpand = YES;
     C27GlassUpdateBackdropSuspension(shell);
     C27SliderBeginShellTransition(shell, collapsingModule);
     if (shell==C27FiveLiveShell() && !C27MediaLink) {
@@ -1865,7 +1860,6 @@ static void C27GlassFinish(id shell,SEL cmd,id module,BOOL animated) {
     if (active && (!c27CollapsingExpanded || active!=c27ClosingModule)) return;
     c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
-    c27SuspendBackgroundDuringExpand = NO;
     UIView *content=C27FiveObject(module,sel_registerName("contentView"));
     if (C27GlassIs(content,"C27NowPlayingView")) [content layoutIfNeeded];
     // Keep presentation-layer sampling alive through both native layout passes.

@@ -32,6 +32,7 @@ struct SurfaceRect {
 struct Route {
     uint32_t slot;
     bool isDark;
+    uint32_t width, height;
 };
 
 struct RenderLayout {
@@ -67,6 +68,9 @@ struct RenderCall {
 
 static GFBackboardResolvedSymbols gSymbols{};
 static CC27LGBackboardRouteTable gRoutes;
+static constexpr unsigned kSurfaceCount = 192;
+static int gTokens[kSurfaceCount];
+static std::atomic<uint64_t> gSizes[kSurfaceCount]{};
 static RenderLayout gLayout{-1, -1, -1, -1, -1};
 static unsigned gOsMajor = 0;
 static unsigned gAttempts = 0;
@@ -262,8 +266,12 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     LGBackboardRenderRequest req{};
     req.widthPx = (float)dstRect.width;
     req.heightPx = (float)dstRect.height;
-    req.fullWidthPx = req.widthPx;
-    req.fullHeightPx = req.heightPx;
+    // Bottom clipping leaves the local top edge fixed. Require agreement on
+    // the transverse axis so a simultaneous animated resize isn't a crop.
+    const bool bottomSlice = route.width && route.width + 2 >= dstRect.width &&
+        route.width <= dstRect.width + 2 && route.height > dstRect.height + 2;
+    req.fullWidthPx = bottomSlice ? (float)route.width : 0.0f;
+    req.fullHeightPx = bottomSlice ? (float)route.height : 0.0f;
     req.clipOffsetX = 0.0f;
     req.clipOffsetY = 0.0f;
     req.cornerRadiusPt = CC27LGSlotRadius(route.slot);
@@ -372,7 +380,24 @@ static bool isGlassFilter(void *filter, Route *route = nullptr) {
     if (!filter || !gActive.load(std::memory_order_acquire)) return false;
     uint32_t atom = 0;
     memcpy(&atom, static_cast<const char *>(filter) + (gOsMajor < 15 ? 0x14 : 0x18), sizeof(atom));
-    return gRoutes.lookup(atom, route ? &route->slot : nullptr, route ? &route->isDark : nullptr);
+    if (!gRoutes.lookup(atom, route ? &route->slot : nullptr, route ? &route->isDark : nullptr)) return false;
+    if (!route || route->slot < 256) return true;
+    const unsigned i = route->slot - 256;
+    if (i >= kSurfaceCount) return false;
+    // notify_check reads shared memory. Fetch state only on geometry/style changes.
+    int changed = 0;
+    uint64_t state = gSizes[i].load(std::memory_order_acquire);
+    if (notify_check(gTokens[i], &changed) != NOTIFY_STATUS_OK) return false;
+    if (!state || changed) {
+        if (notify_get_state(gTokens[i], &state) != NOTIFY_STATUS_OK) return false;
+        gSizes[i].store(state, std::memory_order_release);
+    }
+    route->width = state & 65535;
+    route->height = (state >> 16) & 65535;
+    route->slot = (state >> 32) & 255;
+    route->isDark = (state >> 40) & 1;
+    return route->width && route->height && route->width <= 16384 && route->height <= 16384 &&
+           (route->slot & 63) < CC27LG_UI_RADIUS_COUNT;
 }
 
 static uintptr_t identityHook(void *self, void *filter) {
@@ -452,7 +477,7 @@ static bool registerFilters() {
     gLayout.contextDestinationOffset = gOsMajor == 16 ? 0x110 : ((gOsMajor >= 18 || gOsMajor == 15) ? 0x108 : 0xf8);
     gLayout.commandBufferOffset = gSymbols.commandBufferOffset;
 
-    constexpr unsigned kMaxAtoms = 2 * 2 * 2 * CC27LG_UI_RADIUS_COUNT;
+    constexpr unsigned kMaxAtoms = kSurfaceCount + 2 * 2 * 2 * CC27LG_UI_RADIUS_COUNT;
     uint32_t atoms[kMaxAtoms];
     unsigned index = 0;
 
@@ -477,6 +502,15 @@ static bool registerFilters() {
         }
     }
 
+    for (unsigned i = 0; i < kSurfaceCount; ++i) {
+        char name[96];
+        snprintf(name, sizeof(name), CC27LG_UI_FILTER_PREFIX "surface.%u", i);
+        if (notify_register_check(name, &gTokens[i]) != NOTIFY_STATUS_OK) return false;
+        auto atom = gSymbols.internAtom(name);
+        bool fresh = false;
+        if (!gRoutes.insert(atom, 256 + i, false, &fresh) || !fresh) return false;
+        atoms[index++] = atom;
+    }
     for (unsigned i = 0; i < index; ++i) gSymbols.addFilter(atoms[i], gSymbols.gaussianDescriptor);
     gActive.store(true, std::memory_order_release);
     return true;

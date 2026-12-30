@@ -114,7 +114,7 @@ for token in ('syncSceneBeforeMaterial', 'captureOnly', 'setCaptureOnly:', 'unfi
     assert token not in (host + view + bridge + surface), token
 assert 'let gName = bridge.allocateGroupName()' in surface
 assert 'layer.insertSublayer(backdrop, at: UInt32(nativeUnits.count))' in surface
-assert 'unit.backdropLayer.frame = shape.frame.insetBy(dx: -pad, dy: -pad)' in surface
+assert 'let padded = shape.frame.insetBy(dx: -Self.nativeBackboardPadPt, dy: -Self.nativeBackboardPadPt)' in surface
 assert 'unit.backdropLayer.cornerRadius = shape.radius + pad' in surface
 assert 'C27GlassGrid.L0' not in host and 'setDisablesOccludedBackdropBlurs:' not in surface
 # Clear's additional sample blur is independent of the fullscreen recipes below.
@@ -126,12 +126,14 @@ assert 'setIgnoresScreenClip:' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').
 assert 'NSNumber(value: true)' in (ROOT / 'LiquidGlassUI/LGGlassSurface.swift').read_text().split('setIgnoresScreenClip:', 1)[1].split('setMarginWidth:', 1)[0]
 host = (ROOT / 'C27GlassHost.m').read_text()
 backboard_main = (ROOT / 'LiquidGlassBackboard/CC27LGBackboardMain.mm').read_text()
-assert 'req.fullWidthPx = req.widthPx;' in backboard_main
-assert 'req.fullHeightPx = req.heightPx;' in backboard_main
+assert 'bottomSlice ? (float)route.height' in backboard_main
+assert 'route: nativeUnits[i].route, size: padded.size' in surface
+assert 'unit.backdropLayer.frame = padded' in surface
 assert 'req.widthPx = (float)dstRect.width;' in backboard_main
 assert 'req.fullWidthPx = (float)dstW;' not in backboard_main
 assert 'req.fullHeightPx = (float)dstH;' not in backboard_main
-assert 'c27SuspendBackgroundDuringExpand = YES;' in host
+assert 'c27SuspendBackgroundDuringExpand' not in host
+assert 'g.glassBackdropSuspended = offscreen;' in host
 assert 'After the background fade-out animation settles' not in host
 assert 'C27SeparateGridFade' not in host
 assert 'C27GlassUpdateBackdropSuspension' in host

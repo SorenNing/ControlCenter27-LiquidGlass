@@ -97,7 +97,7 @@ class SourceContracts(unittest.TestCase):
 
     def test_expansion_completion_cannot_sweep_rails(self):
         expand=HOST.split('static void C27GlassExpand(',1)[1].split('// Native CAAnimation clock coupling',1)[0]
-        self.assertIn('c27SuspendBackgroundDuringExpand = YES',expand)
+        self.assertNotIn('c27SuspendBackgroundDuringExpand',HOST)
         original=expand.rindex('expandOriginal)(shell,cmd,module)')
         refresh=expand.index('C27GlassRefreshSingleModule(shell, module);')
         self.assertLess(original,refresh)

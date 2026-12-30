@@ -108,7 +108,7 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
         [self c27SetReady:NO];
         return;
     }
-    BOOL effectiveSuspended = _glassBackdropSuspended || self.hidden || self.alpha <= 0.005;
+    BOOL effectiveSuspended = _glassBackdropSuspended || self.hidden;
     // During initial prewarm, C27GlassHost keeps b.glass.hidden = YES until ready == YES.
     // Never suspend before first presentation so the surface can present and fire readinessChanged.
     if (!_hasPresented) {
@@ -153,17 +153,10 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
     }
 }
 
-- (void)setAlpha:(CGFloat)alpha {
-    CGFloat prev = self.alpha;
-    [super setAlpha:alpha];
-    if ((prev <= 0.005) != (alpha <= 0.005)) {
-        [self c27SyncBackdropActive];
-    }
-}
-
+// Model alpha reaches zero before Core Animation finishes the fade.
 - (void)c27SyncBackdropActive {
     if (!_surface) return;
-    BOOL effectiveSuspended = _glassBackdropSuspended || self.hidden || self.alpha <= 0.005;
+    BOOL effectiveSuspended = _glassBackdropSuspended || self.hidden;
     if (!_hasPresented && self.window && self.bounds.size.width >= 2.0 && self.bounds.size.height >= 2.0) {
         effectiveSuspended = NO;
     }
@@ -276,8 +269,9 @@ static NSString *C27NativeClockKey(NSString *key, NSString *part) {
         CALayer *bd = backdrops[i];
         CAAnimation *bdSize = C27SliderMapAnimation(animation, C27SliderAnimationBounds, pad, 0, source, &supported);
         if (!supported) return NO;
+        // The surface is zero-origin even for sibling plates.
         CAAnimation *bdCenter = C27SliderMapAnimation(animation,
-            inside ? C27SliderAnimationZeroCenter : C27SliderAnimationCenter, 0, 0, source, &supported);
+            C27SliderAnimationZeroCenter, 0, 0, source, &supported);
         if (!supported) return NO;
         CAAnimation *bdRadius = C27SliderMapAnimation(animation,
             capsuleRadius ? C27SliderAnimationCapsuleRadius : C27SliderAnimationRadius,

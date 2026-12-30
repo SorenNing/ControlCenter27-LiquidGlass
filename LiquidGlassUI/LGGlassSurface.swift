@@ -9,6 +9,43 @@ private func lg_notify_register_check(_ name: UnsafePointer<CChar>, _ outToken: 
 @_silgen_name("notify_get_state")
 private func lg_notify_get_state(_ token: Int32, _ state64: UnsafeMutablePointer<UInt64>) -> UInt32
 
+@_silgen_name("notify_set_state")
+private func lg_set(_ token: Int32, _ value: UInt64) -> UInt32
+@_silgen_name("notify_post")
+private func lg_post(_ name: UnsafePointer<CChar>) -> UInt32
+@_silgen_name("notify_cancel")
+private func lg_cancel(_ token: Int32) -> UInt32
+
+// One bounded route per live layer, never shared just because radii match.
+private final class LGSurfaceRoute {
+    private static let owners = NSHashTable<LGSurfaceRoute>.weakObjects()
+    let index: Int
+    private var token: Int32 = -1
+    private var previous: UInt64 = 0
+    private var name: String { "com.ning.cc27lg.surface.\(index)" }
+
+    @MainActor init?() {
+        let used = Set(Self.owners.allObjects.map { $0.index })
+        guard let free = (0..<192).first(where: { !used.contains($0) }) else { return nil }
+        index = free
+        guard name.withCString({ lg_notify_register_check($0, &token) }) == 0 else { return nil }
+        Self.owners.add(self)
+    }
+    deinit { if token >= 0 { _ = lg_cancel(token) } }
+
+    func publish(_ size: CGSize, scale: Int, style: Int) -> String? {
+        let w = (size.width * CGFloat(scale)).rounded()
+        let h = (size.height * CGFloat(scale)).rounded()
+        guard w > 0, h > 0, w <= 16384, h <= 16384 else { return nil }
+        let value = UInt64(w) | (UInt64(h) << 16) | (UInt64(style) << 32)
+        if value != previous {
+            guard lg_set(token, value) == 0, name.withCString({ lg_post($0) }) == 0 else { return nil }
+            previous = value
+        }
+        return name
+    }
+}
+
 private let kLGNotifyStatusOK: UInt32 = 0
 
 // MARK: - Zero-Copy Backboardd Native 120Hz Bridge (0% Main-Thread CPU, 0 Residue, Works Over Wallpaper/Metal/WebKit)
@@ -121,7 +158,7 @@ final class LGBackboardUIBridge {
         return layer
     }
 
-    func filterName(isRegular: Bool, isDark: Bool, scale: CGFloat, radiusPt: CGFloat, isCapsule: Bool) -> String {
+    fileprivate func filterName(route: LGSurfaceRoute?, size: CGSize, isRegular: Bool, isDark: Bool, scale: CGFloat, radiusPt: CGFloat, isCapsule: Bool) -> String {
         let rIdx: Int
         if isCapsule || radiusPt < 0 {
             rIdx = 0
@@ -140,6 +177,8 @@ final class LGBackboardUIBridge {
         let matChar = isRegular ? "r" : "c"
         let toneChar = isDark ? "d" : "l"
         let sc = (scale >= 2.5) ? 3 : 2
+        let style = rIdx | (sc == 3 ? 64 : 0) | (isRegular ? 128 : 0) | (isDark ? 256 : 0)
+        if let name = route?.publish(size, scale: sc, style: style) { return name }
         return "com.ning.cc27lg.\(matChar).\(toneChar).\(sc).\(rIdx)"
     }
 
@@ -285,6 +324,7 @@ final class LGGlassSurface: UIView {
     // MARK: - Native Backboardd Layers (Primary Zero-Copy 120Hz Path — 100% Pure Upstream Shader, Zero Fake Shadow)
     private static let nativeBackboardPadPt: CGFloat = 15.0 // Exact upstream recipe.ts outset(regular) = ceil(4*1.7 + 8) = 15pt
     private struct NativeGlassUnit {
+        let route: LGSurfaceRoute?
         let backdropLayer: CALayer
         let groupName: String
         var lastFilterName: String = ""
@@ -544,7 +584,7 @@ final class LGGlassSurface: UIView {
                 return false
             }
             layer.insertSublayer(backdrop, at: UInt32(nativeUnits.count))
-            nativeUnits.append(NativeGlassUnit(backdropLayer: backdrop, groupName: gName))
+            nativeUnits.append(NativeGlassUnit(route: LGSurfaceRoute(), backdropLayer: backdrop, groupName: gName))
         }
         return true
     }
@@ -600,7 +640,9 @@ final class LGGlassSurface: UIView {
         CATransaction.setDisableActions(true)
         for i in 0..<targetShapes.count {
             let shape = targetShapes[i]
+            let padded = shape.frame.insetBy(dx: -Self.nativeBackboardPadPt, dy: -Self.nativeBackboardPadPt)
             let fName = bb.filterName(
+                route: nativeUnits[i].route, size: padded.size,
                 isRegular: isRegular,
                 isDark: isDark,
                 scale: scale,
@@ -614,7 +656,7 @@ final class LGGlassSurface: UIView {
 
             if frameChanged || radChanged || matChanged {
                 let pad = Self.nativeBackboardPadPt
-                unit.backdropLayer.frame = shape.frame.insetBy(dx: -pad, dy: -pad)
+                unit.backdropLayer.frame = padded
                 unit.backdropLayer.cornerRadius = shape.radius + pad
                 nativeUnits[i].lastFrame = shape.frame
                 nativeUnits[i].lastRadius = shape.radius
