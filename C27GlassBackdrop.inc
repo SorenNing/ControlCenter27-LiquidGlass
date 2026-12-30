@@ -137,82 +137,58 @@ static void C27GlassEnsureShellBackdrop(id shell) {
 }
 
 // One post-material source per active transition; no global group.
+#import <notify.h>
+#import <objc/message.h>
 static CALayer *c27Input;
-static NSMapTable<CALayer *,NSString *> *c27OriginalGroups;
-static NSString *c27InputGroup;
-static CGRect c27Coverage;
 static void C27EndInput(void) {
-    for (CALayer *dst in c27OriginalGroups.keyEnumerator.allObjects) {
-        if ([[dst valueForKey:@"groupName"] isEqual:c27InputGroup])
-            [dst setValue:[c27OriginalGroups objectForKey:dst] forKey:@"groupName"];
-    }
-    [c27OriginalGroups removeAllObjects];
-    [c27Input removeFromSuperlayer]; c27Input=nil; c27InputGroup=nil;
-    c27Coverage=CGRectNull;
+    [c27Input removeFromSuperlayer]; c27Input=nil;
+}
+// One normalized visible rectangle per route; layer names never select a backdrop group.
+static void C27PublishCrop(CALayer *dst, CALayer *parent, CGRect area) {
+    NSString *prefix=@"com.ning.cc27lg.surface.";
+    if (![dst.name hasPrefix:prefix]) return;
+    NSInteger i=[[dst.name substringFromIndex:prefix.length] integerValue];
+    if (i<0 || i>=191) return;
+    CALayer *live=dst.presentationLayer,*root=parent.presentationLayer;
+    CGRect r=(live && root) ? [live convertRect:live.bounds toLayer:root] : [dst convertRect:dst.bounds toLayer:parent];
+    r=CGRectIntersection(r,area);
+    if (!C27GlassFiniteRect(r)) return;
+    CGFloat w=area.size.width/65535.,h=area.size.height/65535.;
+    uint64_t x=llround((CGRectGetMinX(r)-area.origin.x)/w),y=llround((CGRectGetMinY(r)-area.origin.y)/h);
+    uint64_t v=x|(y<<16)|((uint64_t)llround(r.size.width/w)<<32)|((uint64_t)llround(r.size.height/h)<<48);
+    static int tokens[191]; static uint64_t last[191];
+    if (v==last[i]) return;
+    if (!last[i] && notify_register_check([@"com.ning.cc27lg.crop." stringByAppendingFormat:@"%ld",(long)i].UTF8String,&tokens[i])) return;
+    if (!notify_set_state(tokens[i],v)) last[i]=v;
 }
 static void C27RouteInput(NSArray<C27GlassBinding *> *front) {
     UIView *bg=c27BackdropVerifiedView;
     CALayer *parent=bg.layer.superlayer;
-    if (!front.count || !bg.window || !parent || bg.hidden || bg.alpha<0.999 ||
+    CGRect area=CGRectIntersection(parent.bounds,bg.layer.frame);
+    if (!front.count || !bg.window || !parent || bg.hidden || bg.alpha<0.999 || !C27GlassFiniteRect(area) ||
         ![C27BackdropRecipeName(bg) isEqualToString:c27BackdropVerifiedTarget]) {
         C27EndInput(); return;
     }
-    if (c27Input.superlayer!=parent) C27EndInput();
-    NSMutableSet<CALayer *> *targets=[NSMutableSet set];
-    CGRect area=c27Coverage;
-    for (C27GlassBinding *b in front) {
-        if (b.glass.window!=bg.window) continue;
-        for (CALayer *dst in [b.glass c27SamplingLayers]) {
-            if (![dst respondsToSelector:NSSelectorFromString(@"groupName")] ||
-                ![dst respondsToSelector:NSSelectorFromString(@"setGroupName:")] ||
-                ![dst respondsToSelector:NSSelectorFromString(@"groupNamespace")] ||
-                ![[dst valueForKey:@"groupNamespace"] isEqual:@"com.ning.cc27lg.glass"] ||
-                ![[dst valueForKey:@"groupName"] length]) continue;
-            CALayer *branch=dst;
-            while (branch && branch.superlayer!=parent) branch=branch.superlayer;
-            if (!branch || branch==bg.layer || branch.zPosition<bg.layer.zPosition ||
-                (branch.zPosition==bg.layer.zPosition && [parent.sublayers indexOfObjectIdenticalTo:branch]<=[parent.sublayers indexOfObjectIdenticalTo:bg.layer])) continue;
-            CGRect r=[dst convertRect:dst.bounds toLayer:parent];
-            if (!C27GlassFiniteRect(r)) continue;
-            CALayer *live=dst.presentationLayer,*root=parent.presentationLayer;
-            if (live && root) {
-                CGRect shown=[live convertRect:live.bounds toLayer:root];
-                if (C27GlassFiniteRect(shown)) r=CGRectUnion(r,shown);
-            }
-            area=CGRectUnion(area,CGRectInset(r,-12,-12));
-            [targets addObject:dst];
-        }
-    }
-    area=CGRectIntersection(area,CGRectIntersection(parent.bounds,bg.layer.frame));
-    if (!targets.count || !C27GlassFiniteRect(area)) return;
     if (!c27Input) {
         CALayer *tap=[NSClassFromString(@"CABackdropLayer") layer];
-        for (NSString *sel in @[@"setCaptureOnly:",@"captureOnly",@"setGroupName:",@"setGroupNamespace:",@"setScale:",@"setWindowServerAware:"])
-            if (![tap respondsToSelector:NSSelectorFromString(sel)]) return;
-        [tap setValue:@YES forKey:@"captureOnly"];
-        if (![[tap valueForKey:@"captureOnly"] boolValue]) return;
-        [tap setValue:@NO forKey:@"windowServerAware"];
+        SEL make=NSSelectorFromString(@"filterWithType:");
+        Class cls=NSClassFromString(@"CAFilter");
+        if (![cls respondsToSelector:make] || ![tap respondsToSelector:NSSelectorFromString(@"setScale:")]) return;
+        id filter=((id(*)(id,SEL,id))objc_msgSend)(cls,make,@"com.ning.cc27lg.surface.191");
+        if (!filter) return;
+        [filter setValue:@0.01 forKey:@"inputRadius"];
         [tap setValue:@1 forKey:@"scale"];
         tap.contentsScale=bg.window.screen.scale;
-        c27InputGroup=NSUUID.UUID.UUIDString;
-        [tap setValue:@"com.ning.cc27lg.glass" forKey:@"groupNamespace"];
-        [tap setValue:c27InputGroup forKey:@"groupName"];
+        tap.filters=@[filter];
         c27Input=tap;
-        c27OriginalGroups=[NSMapTable weakToStrongObjectsMapTable];
     }
-    c27Coverage=area;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
     c27Input.frame=area;
     c27Input.zPosition=bg.layer.zPosition;
     NSArray *siblings=parent.sublayers;
     if (c27Input.superlayer!=parent || [siblings indexOfObjectIdenticalTo:c27Input]!=[siblings indexOfObjectIdenticalTo:bg.layer]+1)
         [parent insertSublayer:c27Input above:bg.layer];
-    for (CALayer *dst in c27OriginalGroups.keyEnumerator.allObjects) {
-        if ([targets containsObject:dst]) continue;
-        [dst setValue:[c27OriginalGroups objectForKey:dst] forKey:@"groupName"];
-        [c27OriginalGroups removeObjectForKey:dst];
-    }
-    for (CALayer *dst in targets) {
-        if (![c27OriginalGroups objectForKey:dst]) [c27OriginalGroups setObject:[dst valueForKey:@"groupName"] forKey:dst];
-        if (![[dst valueForKey:@"groupName"] isEqual:c27InputGroup]) [dst setValue:c27InputGroup forKey:@"groupName"];
-    }
+    [CATransaction commit];
+    for (C27GlassBinding *b in front) if (b.glass.window==bg.window)
+        for (CALayer *dst in [b.glass c27SamplingLayers]) C27PublishCrop(dst,parent,area);
 }

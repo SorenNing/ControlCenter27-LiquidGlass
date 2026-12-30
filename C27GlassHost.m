@@ -1140,7 +1140,7 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
         if (b.sliderOwner && C27PillSliderShouldBeCapsule(b.sliderOwner) && C27GlassFiniteRect(g.bounds)) {
             g.glassCornerRadius = MIN(g.bounds.size.width,g.bounds.size.height) * 0.5;
         }
-        if (inExpanded) [front addObject:b];
+        [front addObject:b];
         if (inExpanded) {
             g.glassBackdropSuspended = NO;
             continue;

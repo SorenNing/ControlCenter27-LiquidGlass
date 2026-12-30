@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #import <os/lock.h>
 #import <dispatch/dispatch.h>
 
@@ -30,6 +31,7 @@ struct SurfaceRect {
 };
 
 struct Route {
+    unsigned channel;
     uint32_t slot;
     bool isDark;
     uint32_t width, height;
@@ -70,7 +72,8 @@ struct RenderCall {
 static GFBackboardResolvedSymbols gSymbols{};
 static CC27LGBackboardRouteTable gRoutes;
 static constexpr unsigned kSurfaceCount = 192;
-static int gTokens[kSurfaceCount];
+static int gTokens[kSurfaceCount], gCrop[kSurfaceCount];
+static char frameKey;
 static std::atomic<uint64_t> gSizes[kSurfaceCount]{};
 static RenderLayout gLayout{-1, -1, -1, -1, -1};
 static unsigned gOsMajor = 0;
@@ -264,6 +267,40 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     if (cmdStatus != MTLCommandBufferStatusNotEnqueued &&
         cmdStatus != MTLCommandBufferStatusEnqueued) return;
 
+    // Retain a private immutable snapshot only for this encoding epoch.
+    id<MTLTexture> scene=objc_getAssociatedObject(command,&frameKey);
+    if (route.channel==192) {
+        if (scene || source.textureType!=MTLTextureType2D || source.sampleCount!=1 ||
+            source.framebufferOnly || !srcRect.width || !srcRect.height ||
+            srcRect.x+srcRect.width>srcW || srcRect.y+srcRect.height>srcH) return;
+        MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
+            width:srcRect.width height:srcRect.height mipmapped:NO];
+        desc.storageMode=MTLStorageModePrivate;
+        desc.usage=MTLTextureUsageShaderRead;
+        scene=[device newTextureWithDescriptor:desc];
+        if (!scene) return;
+        id<MTLBlitCommandEncoder> blit=[command blitCommandEncoder];
+        if (!blit) return;
+        [blit copyFromTexture:source sourceSlice:0 sourceLevel:0
+             sourceOrigin:MTLOriginMake(srcRect.x,srcRect.y,0) sourceSize:MTLSizeMake(srcRect.width,srcRect.height,1)
+             toTexture:scene destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        [blit endEncoding];
+        objc_setAssociatedObject(command,&frameKey,scene,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [command addCompletedHandler:^(id<MTLCommandBuffer> done){
+            objc_setAssociatedObject(done,&frameKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }];
+        return;
+    }
+    uint64_t crop=0;
+    if (!scene || !route.channel || notify_get_state(gCrop[route.channel-1],&crop) || !crop) return;
+    auto pixels=[crop](unsigned shift, NSUInteger extent) -> NSUInteger {
+        return (((crop>>shift)&65535)*extent+32767)/65535;
+    };
+    NSUInteger x=pixels(0,scene.width), y=pixels(16,scene.height);
+    if (x>=scene.width || y>=scene.height) return;
+    NSUInteger cw=MIN(pixels(32,scene.width),scene.width-x);
+    NSUInteger ch=MIN(pixels(48,scene.height),scene.height-y);
+    if (!cw || !ch) return;
     LGBackboardRenderRequest req{};
     req.widthPx = (float)dstRect.width;
     req.heightPx = (float)dstRect.height;
@@ -278,10 +315,10 @@ static void ExecuteRender(const RenderCall &a, Route route) {
     req.cornerRadiusPt = CC27LGSlotRadius(route.slot);
     req.insetPt = CC27LG_UI_GLASS_PAD_PT;
     req.pixelsPerPoint = CC27LGSlotScale(route.slot);
-    req.srcCropX = srcRect.x;
-    req.srcCropY = srcRect.y;
-    req.srcCropW = srcRect.width;
-    req.srcCropH = srcRect.height;
+    req.srcCropX = x;
+    req.srcCropY = y;
+    req.srcCropW = cw;
+    req.srcCropH = ch;
     req.dstX = dstRect.x;
     req.dstY = dstRect.y;
     req.coversFullDestination = (dstRect.x == 0 && dstRect.y == 0 &&
@@ -291,7 +328,7 @@ static void ExecuteRender(const RenderCall &a, Route route) {
 
     (void)LGBackboardRenderGlass(device, nil,
                                  kCC27EmbeddedMetallib, kCC27EmbeddedMetallibSize,
-                                 command, source, destination, &req);
+                                 command, scene, destination, &req);
 }
 
 static void publishReady(uint64_t state) {
@@ -385,6 +422,8 @@ static bool isGlassFilter(void *filter, Route *route = nullptr) {
     if (!route || route->slot < 256) return true;
     const unsigned i = route->slot - 256;
     if (i >= kSurfaceCount) return false;
+    route->channel=i+1;
+    if (i==191) return true;
     // notify_check reads shared memory. Fetch state only on geometry/style changes.
     int changed = 0;
     uint64_t state = gSizes[i].load(std::memory_order_acquire);
@@ -512,6 +551,8 @@ static bool registerFilters() {
         bool fresh = false;
         if (!gRoutes.insert(atom, 256 + i, false, &fresh) || !fresh) return false;
         atoms[index++] = atom;
+        snprintf(name,sizeof(name),CC27LG_UI_FILTER_PREFIX "crop.%u",i);
+        if (notify_register_check(name,&gCrop[i])!=NOTIFY_STATUS_OK) return false;
     }
     for (unsigned i = 0; i < index; ++i) gSymbols.addFilter(atoms[i], gSymbols.gaussianDescriptor);
     gActive.store(true, std::memory_order_release);
