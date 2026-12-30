@@ -150,7 +150,7 @@ assert 'CC27LG_UI_GLASS_PAD_PT       15.0f' in (ROOT / 'LiquidGlassBackboard/CC2
 assert 'MIN(g.bounds.size.width,g.bounds.size.height) * 0.5' in host
 assert 'compactRailRadius' not in host and '_transitionRadius' not in view
 assert '_glassCornerRadius = isfinite(radius)' in view
-assert 'C27SyncLocalSample(b,inExpanded ? c27BackdropVerifiedView : nil)' in host
+assert 'C27RouteInput(front)' in host
 assert 'C27PillSliderReferenceView' in inc
 assert 'C27PillSliderFillView' in inc
 assert 'C27FillMaskState' in inc
@@ -177,8 +177,8 @@ assert '#include "C27GlassBackdrop.inc"' in host
 assert 'C27GlassInstallBackdropRecipe();' in host
 assert 'C27GlassEnsureShellBackdrop(shell);' in host
 assert 'C27BackdropRecipeName' in backdrop_inc
-assert 'insertSublayer:tap above:bg.layer' in backdrop_inc and 'below:bg.layer' not in backdrop_inc
-assert 'tap.frame=area' in backdrop_inc and 'tap.frame=parent.bounds' not in backdrop_inc
+assert 'insertSublayer:c27Input above:bg.layer' in backdrop_inc and 'below:bg.layer' not in backdrop_inc
+assert 'c27Input.frame=area' in backdrop_inc and 'c27Input.frame=parent.bounds' not in backdrop_inc
 assert 'c27LightBackdrop' in backdrop_inc and 'c27DarkBackdrop' in backdrop_inc
 assert 'UIUserInterfaceStyleDark' in backdrop_inc
 assert 'materialViewWithRecipeNamed:inBundle:options:initialWeighting:scaleAdjustment:' in backdrop_inc
