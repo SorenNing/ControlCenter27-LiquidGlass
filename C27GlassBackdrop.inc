@@ -136,59 +136,131 @@ static void C27GlassEnsureShellBackdrop(id shell) {
     c27BackdropVerifiedTarget = target;
 }
 
-// Pair a single active plate with its own local, post-material input.
+// Only armed shell transitions may replace a plate. The native plate stays
+// attached as the geometry clock and is restored in the same transaction.
+static CFTimeInterval c27PlaneStart;
+@interface C27PlateFollower : NSObject
+@property(nonatomic,weak) C27GlassBinding *binding;
+- (void)advance:(CADisplayLink *)link;
+@end
+
+static void C27ReleasePlane(C27GlassBinding *b) {
+    if (b.planeTarget) b.planeTarget.hidden=NO;
+    b.planeTarget=nil;
+    [b.frontPortal removeFromSuperlayer];
+    b.frontPortal=nil;
+    [b.localSample removeFromSuperlayer];
+    b.localSample=nil;
+}
+
 static BOOL C27PlaceLocalSample(C27GlassBinding *b, UIView *bg) {
     if (!bg.window || bg.window!=b.glass.window || bg.hidden || bg.alpha<0.999 ||
+        bg!=C27GlassIvar(C27FiveLiveShell(),"_background") ||
         ![C27BackdropRecipeName(bg) isEqualToString:c27BackdropVerifiedTarget]) return NO;
     CALayer *parent=bg.layer.superlayer;
     NSArray<CALayer *> *targets=[b.glass c27SamplingLayers];
     if (!parent || targets.count!=1) return NO;
     CALayer *dst=targets.firstObject, *branch=dst;
-    while (branch && branch.superlayer!=parent) branch=branch.superlayer;
-    if (!branch || branch==bg.layer || branch.zPosition<bg.layer.zPosition ||
+    if (b.planeTarget && b.planeTarget!=dst) C27ReleasePlane(b);
+    if ((dst.hidden && !b.planeTarget) || !dst.filters.count || dst.sublayers.count ||
+        ![dst isKindOfClass:NSClassFromString(@"CABackdropLayer")]) return NO;
+    BOOL moving=NO;
+    while (branch && branch!=parent) {
+        if (C27GlassLayerInFlight(branch)) moving=YES;
+        if (branch.superlayer==parent) break;
+        branch=branch.superlayer;
+    }
+    if (!branch || branch==parent || branch==bg.layer || branch.zPosition<bg.layer.zPosition ||
         (branch.zPosition==bg.layer.zPosition && [parent.sublayers indexOfObjectIdenticalTo:branch]<=
          [parent.sublayers indexOfObjectIdenticalTo:bg.layer])) return NO;
-    CGRect area=[dst convertRect:dst.bounds toLayer:parent];
-    if (!C27GlassFiniteRect(area)) return NO;
+    if (!moving && (!b.planeTarget || b.quietFrames>=3)) return NO;
+    if (moving) b.quietFrames=0;
     CALayer *live=dst.presentationLayer, *root=parent.presentationLayer;
-    if (live && root) {
-        CGRect shown=[live convertRect:live.bounds toLayer:root];
-        if (C27GlassFiniteRect(shown)) area=CGRectUnion(area,shown);
-    }
-    area=CGRectIntersection(CGRectInset(area,-12,-12),parent.bounds);
-    if (!C27GlassFiniteRect(area) || !CGRectContainsRect(bg.layer.frame,area) ||
+    if (!live || !root || !C27GlassFiniteRect(live.bounds)) return NO;
+    CGRect area=[live convertRect:live.bounds toLayer:root];
+    if (!C27GlassFiniteRect(area) || !CGRectContainsRect(CGRectInset(bg.layer.frame,-16,-16),area) ||
         CGRectContainsRect(area,parent.bounds)) return NO;
-    if (![dst respondsToSelector:NSSelectorFromString(@"groupName")] ||
-        ![dst respondsToSelector:NSSelectorFromString(@"groupNamespace")]) return NO;
-    NSString *name=[dst valueForKey:@"groupName"], *space=[dst valueForKey:@"groupNamespace"];
-    if (!name.length || !space.length) return NO;
-    CALayer *tap=b.localSample;
+    CGFloat sx=area.size.width/live.bounds.size.width, sy=area.size.height/live.bounds.size.height;
+    CGPoint origin=[live convertPoint:live.bounds.origin toLayer:root];
+    if (fabs(origin.x-area.origin.x)>0.1 || fabs(origin.y-area.origin.y)>0.1 || fabs(sx-sy)>0.01) return NO;
+
+    CALayer *tap=b.localSample, *portal=b.frontPortal;
     if (!tap) {
+        portal=[NSClassFromString(@"CAPortalLayer") layer];
         tap=[NSClassFromString(@"CABackdropLayer") layer];
-        for (NSString *sel in @[@"setCaptureOnly:",@"captureOnly",@"setGroupName:",@"setGroupNamespace:",@"setScale:",@"setWindowServerAware:"]) {
-            if (![tap respondsToSelector:NSSelectorFromString(sel)]) return NO;
+        for (NSString *key in @[@"sourceLayer",@"setSourceLayer:",@"hidesSourceLayer",@"setHidesSourceLayer:",
+                                 @"setMatchesPosition:",@"setMatchesTransform:"]) {
+            if (![portal respondsToSelector:NSSelectorFromString(key)]) return NO;
         }
-        [tap setValue:@YES forKey:@"captureOnly"];
-        if (![[tap valueForKey:@"captureOnly"] boolValue]) return NO;
+        for (NSString *key in @[@"setGroupName:",@"setScale:",@"setWindowServerAware:",@"setIgnoresScreenClip:",@"setAllowsInPlaceFiltering:"]) {
+            if (![tap respondsToSelector:NSSelectorFromString(key)]) return NO;
+        }
+        [tap setValue:NSUUID.UUID.UUIDString forKey:@"groupName"];
         [tap setValue:@NO forKey:@"windowServerAware"];
+        [tap setValue:@YES forKey:@"ignoresScreenClip"];
+        [tap setValue:@NO forKey:@"allowsInPlaceFiltering"];
         [tap setValue:@1 forKey:@"scale"];
-        tap.contentsScale=bg.window.screen.scale;
+        tap.contentsScale=dst.contentsScale;
+        tap.masksToBounds=YES;
+        tap.cornerCurve=dst.cornerCurve;
+        tap.allowsEdgeAntialiasing=dst.allowsEdgeAntialiasing;
+        [portal setValue:@NO forKey:@"matchesPosition"];
+        [portal setValue:@NO forKey:@"matchesTransform"];
+        [portal setValue:@YES forKey:@"hidesSourceLayer"];
+        [portal setValue:tap forKey:@"sourceLayer"];
         b.localSample=tap;
+        b.frontPortal=portal;
     }
-    [tap setValue:space forKey:@"groupNamespace"];
-    [tap setValue:name forKey:@"groupName"];
+    if ([portal valueForKey:@"sourceLayer"]!=tap || ![[portal valueForKey:@"hidesSourceLayer"] boolValue]) return NO;
+    if (![tap.filters isEqual:dst.filters]) tap.filters=dst.filters;
     tap.frame=area;
+    tap.cornerRadius=live.cornerRadius*sx;
     tap.zPosition=bg.layer.zPosition;
-    if (tap.superlayer!=parent || [parent.sublayers indexOfObjectIdenticalTo:tap]<[parent.sublayers indexOfObjectIdenticalTo:bg.layer])
+    if (tap.superlayer!=parent || [parent.sublayers indexOfObjectIdenticalTo:tap]!=[parent.sublayers indexOfObjectIdenticalTo:bg.layer]+1)
         [parent insertSublayer:tap above:bg.layer];
+    portal.bounds=tap.bounds;
+    portal.position=live.position;
+    portal.anchorPoint=live.anchorPoint;
+    portal.transform=CATransform3DMakeScale(1/sx,1/sy,1);
+    if (portal.superlayer!=dst.superlayer) [dst.superlayer insertSublayer:portal above:dst];
+    if (portal.superlayer!=dst.superlayer || tap.superlayer!=parent) return NO;
+    if (!tap.filters.count || !portal.bounds.size.width) return NO;
+    b.planeTarget=dst;
+    dst.hidden=YES;
     return YES;
 }
 
 static void C27SyncLocalSample(C27GlassBinding *b, UIView *bg) {
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    if (!bg || !C27PlaceLocalSample(b,bg)) {
-        [b.localSample removeFromSuperlayer];
-        b.localSample=nil;
+    CFTimeInterval age=CACurrentMediaTime()-c27PlaneStart;
+    if (b.planeEpoch!=c27ExpandSuspendEpoch) {
+        b.planeEpoch=c27ExpandSuspendEpoch;
+        b.quietFrames=0;
     }
-    [CATransaction commit];
+    BOOL active=bg && b.anchor && b.glass.window && age>=0 && age<3 &&
+        (age<0.25 || b.quietFrames<3);
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    @try {
+        if (!active || !C27PlaceLocalSample(b,bg)) C27ReleasePlane(b);
+    } @catch (NSException *exception) {
+        C27ReleasePlane(b);
+        active=NO;
+    } @finally { [CATransaction commit]; }
+    if (!active) {
+        [b.planeLink invalidate];
+        b.planeLink=nil;
+    } else if (!b.planeLink) {
+        C27PlateFollower *observer=[C27PlateFollower new];
+        observer.binding=b;
+        b.planeLink=[CADisplayLink displayLinkWithTarget:observer selector:@selector(advance:)];
+        b.planeLink.preferredFramesPerSecond=bg.window.screen.maximumFramesPerSecond;
+        [b.planeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
 }
+@implementation C27PlateFollower
+- (void)advance:(CADisplayLink *)link {
+    C27GlassBinding *b=self.binding;
+    if (!b || link!=b.planeLink) { [link invalidate]; return; }
+    b.quietFrames++;
+    C27SyncLocalSample(b,b.planeEpoch==c27ExpandSuspendEpoch ? c27BackdropVerifiedView : nil);
+}
+@end

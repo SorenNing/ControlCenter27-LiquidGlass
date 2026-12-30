@@ -53,6 +53,9 @@ static Class materialClass;
 @property(nonatomic, weak) UIView *shellRoot;
 @property(nonatomic, weak) UIView *sliderOwner;
 @property(nonatomic, strong) CALayer *localSample;
+@property(nonatomic,strong) CALayer *frontPortal, *planeTarget;
+@property(nonatomic,strong) CADisplayLink *planeLink;
+@property(nonatomic) NSUInteger planeEpoch, quietFrames;
 @property(nonatomic, weak) UIView *panelHost;
 // Expanded controls may be reparented into the shell's separate background holder.
 @property(nonatomic, weak) UIView *expandedOptionOwner;
@@ -291,6 +294,7 @@ static void C27GlassRestoreMask(C27GlassBinding *b) {
     b.ownsMask=NO;
     b.originalMask=nil;
 }
+static void C27SyncLocalSample(C27GlassBinding *b, UIView *bg);
 static void C27GlassDetach(C27GlassBinding *b) {
     if (!b) return;
     C27SliderReleaseNativeClock(b);
@@ -299,8 +303,7 @@ static void C27GlassDetach(C27GlassBinding *b) {
     if (b.restoreOwnedAppearance) b.restoreOwnedAppearance();
     b.restoreOwnedAppearance=nil;
     b.glass.readinessChanged=nil;
-    [b.localSample removeFromSuperlayer];
-    b.localSample=nil;
+    C27SyncLocalSample(b,nil);
     [b.glass removeFromSuperview];
     if (b.anchor) objc_setAssociatedObject(b.anchor,&bindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [bindings removeObject:b];
@@ -390,6 +393,9 @@ static void C27GlassApplyVisibility(C27GlassBinding *b) {
 }
 @implementation C27GlassBinding
 - (void)dealloc {
+    [_planeLink invalidate];
+    [_localSample removeFromSuperlayer];
+    [_frontPortal removeFromSuperlayer];
     [self.glass removeFromSuperview];
 }
 @end
@@ -1123,7 +1129,7 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
         C27GlassView *g = b.glass;
         if (!a || !g) continue;
         if (b.panelHost) {
-            if (b.localSample) C27SyncLocalSample(b,nil);
+            if (b.planeLink) C27SyncLocalSample(b,nil);
             g.glassBackdropSuspended = NO;
             continue;
         }
@@ -1143,7 +1149,7 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
         if (b.sliderOwner && C27PillSliderShouldBeCapsule(b.sliderOwner) && C27GlassFiniteRect(g.bounds)) {
             g.glassCornerRadius = MIN(g.bounds.size.width,g.bounds.size.height) * 0.5;
         }
-        if (inExpanded || b.localSample) C27SyncLocalSample(b,inExpanded ? c27BackdropVerifiedView : nil);
+        if (inExpanded || b.planeLink) C27SyncLocalSample(b,inExpanded ? c27BackdropVerifiedView : nil);
         if (inExpanded) {
             g.glassBackdropSuspended = NO;
             continue;
@@ -1549,6 +1555,7 @@ static void C27GlassExpand(id shell,SEL cmd,id module) {
     c27ClosingModule=nil; c27ClosingContent=nil;
     c27CollapsingExpanded = NO;
     const NSUInteger expandEpoch = ++c27ExpandSuspendEpoch;
+    c27PlaneStart=CACurrentMediaTime();
     C27SliderBeginShellTransition(shell,module);
     UIView *expContent = C27FiveObject(module, sel_registerName("contentView"));
     if (C27GlassIs(expContent, "C27NowPlayingView")) C27MediaClockAttach(expContent);
@@ -1835,6 +1842,7 @@ static void C27GlassCollapse(id shell,SEL cmd) {
     }
     const NSUInteger session=C27FivePresentationGeneration();
     const NSUInteger epoch=++c27ExpandSuspendEpoch;
+    c27PlaneStart=CACurrentMediaTime();
     c27ClosingModule=collapsingModule;
     c27ClosingContent=C27FiveObject(collapsingModule,sel_registerName("contentView"));
     c27CollapsingExpanded = YES;
