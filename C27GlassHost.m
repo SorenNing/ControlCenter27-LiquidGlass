@@ -1163,16 +1163,6 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
     }
 }
 
-@protocol C27MaterialSourceBridge
-+ (void)syncAfterMaterial:(UIView *)view;
-@end
-
-static void C27SyncMaterialSource(UIView *bg) {
-    Class cls = NSClassFromString(@"C27LGSurfaceBridge");
-    if ([cls respondsToSelector:@selector(syncAfterMaterial:)])
-        [(Class<C27MaterialSourceBridge>)cls syncAfterMaterial:bg];
-}
-
 void C27GlassRefreshModules(id shell) {
     if (!NSThread.isMainThread || !shell || shell!=C27FiveLiveShell() || refreshing) return;
     id list=C27FiveObject(shell,sel_registerName("moduleViews"));
@@ -1181,12 +1171,12 @@ void C27GlassRefreshModules(id shell) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         C27GlassEnsureShellBackdrop(shell);
-        UIView *material = C27GlassIvar(shell, "_background");
-        C27SyncMaterialSource(material && material == c27BackdropVerifiedView &&
-            [C27BackdropRecipeName(material) isEqualToString:c27BackdropVerifiedTarget] ? material : nil);
         NSMutableSet<UIView *> *seen=[NSMutableSet set];
         NSMutableArray *modules=[list mutableCopy];
         id expanded=C27GlassIvar(shell,"_expandedModule");
+        // Native collapse may clear _expandedModule before reparenting completes.
+        if (!expanded && c27CollapsingExpanded && !finishingCollapse && c27ClosingModule.window)
+            expanded=c27ClosingModule;
         if ([expanded isKindOfClass:UIView.class] && [modules indexOfObjectIdenticalTo:expanded]==NSNotFound)
             [modules addObject:expanded];
         UIView *shellRoot=C27GlassIvar(shell,"_root");
@@ -1210,6 +1200,8 @@ void C27GlassRefreshModules(id shell) {
             C27GlassUpdateEditBorder(C27GlassIvar(wrapper,"_editBorder"));
             // Expanded content can be reparented outside its module wrapper.
             UIView *content=C27FiveObject(wrapper,sel_registerName("contentView"));
+            if (!content && c27CollapsingExpanded && wrapper==c27RefreshExpanded && wrapper==c27ClosingModule &&
+                c27ClosingContent.window && [c27ClosingContent isDescendantOfView:shellRoot]) content=c27ClosingContent;
             if (C27GlassIs(content,"C27NowPlayingView")) {
                 if ([content isDescendantOfView:shellRoot]) C27GlassBindMedia(content,seen);
                 C27GlassVisitEditAccessories(wrapper,shellRoot,seen);
@@ -1229,6 +1221,8 @@ void C27GlassRefreshModules(id shell) {
         }
         UIView *expContainer = C27GlassIvar(shell, "_expandedContainer");
         UIView *activeContent=c27RefreshExpanded ? C27FiveObject(c27RefreshExpanded,sel_registerName("contentView")) : nil;
+        if (!activeContent && c27CollapsingExpanded && c27RefreshExpanded && c27RefreshExpanded==c27ClosingModule &&
+            c27ClosingContent.window && [c27ClosingContent isDescendantOfView:shellRoot]) activeContent=c27ClosingContent;
         BOOL knownRail=C27GlassIs(activeContent,"C27BrightnessView") || C27GlassIs(activeContent,"C27VolumeView");
         if (!knownRail && (c27RefreshExpanded || (expContainer && expContainer.subviews.count > 0))) {
             // Expanded Hearing module lives inside shell._expandedContainer ->
@@ -1279,7 +1273,6 @@ void C27GlassEndPresentation(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (C27FiveIsPresented()) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
-        C27SyncMaterialSource(nil);
         for (C27GlassBinding *b in bindings.allObjects) C27GlassDetach(b);
         c27RecordingMenu=nil;
         for (C27GlassSuppression *s in suppressions.allObjects) [s restore];

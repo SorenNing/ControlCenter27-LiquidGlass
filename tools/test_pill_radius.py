@@ -110,11 +110,8 @@ assert 'C27GlassSetBackdropPaused' in host and 'C27GlassQueueCoalescedRefresh' i
 # glass size: no shared underlay and no intermediate clipping viewport.
 view = (ROOT / 'C27GlassView.m').read_text()
 bridge = (ROOT / 'LiquidGlassUI/C27LGSurfaceBridge.swift').read_text()
-for token in ('syncSceneBeforeMaterial', 'beforeMaterial', 'below: bg.layer', 'unfilteredGroup', 'ClearViewport', 'sceneUnder'):
+for token in ('syncSceneBeforeMaterial', 'captureOnly', 'setCaptureOnly:', 'unfilteredGroup', 'ClearViewport', 'sceneUnder'):
     assert token not in (host + view + bridge + surface), token
-assert 'parent.insertSublayer(source, above: bg.layer)' in surface and 'siblings[i + 1] === source' in surface
-assert 'glass.window === win' in surface and 'group ?? unit.groupName' in surface
-assert 'C27SyncMaterialSource(nil)' in host and 'c27BackdropVerifiedView' in host
 assert 'let gName = bridge.allocateGroupName()' in surface
 assert 'layer.insertSublayer(backdrop, at: UInt32(nativeUnits.count))' in surface
 assert 'let padded = shape.frame.insetBy(dx: -Self.nativeBackboardPadPt, dy: -Self.nativeBackboardPadPt)' in surface

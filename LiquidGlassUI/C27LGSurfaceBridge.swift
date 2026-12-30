@@ -4,11 +4,6 @@ import QuartzCore
 @MainActor
 @objc(C27LGSurfaceBridge)
 final class C27LGSurfaceBridge: NSObject {
-    @objc(syncAfterMaterial:)
-    static func syncAfterMaterial(_ bg: UIView?) {
-        LGBackboardUIBridge.shared.syncAfterMaterial(bg)
-    }
-
     @objc(configureClearDefault)
     static func configureClearDefault() {
         LUI27Config.shared.defaultMaterialMode = 1 // Clear
