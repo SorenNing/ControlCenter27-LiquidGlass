@@ -1163,6 +1163,16 @@ static void C27GlassUpdateBackdropSuspension(id shell) {
     }
 }
 
+@protocol C27MaterialSourceBridge
++ (void)syncAfterMaterial:(UIView *)view;
+@end
+
+static void C27SyncMaterialSource(UIView *bg) {
+    Class cls = NSClassFromString(@"C27LGSurfaceBridge");
+    if ([cls respondsToSelector:@selector(syncAfterMaterial:)])
+        [(Class<C27MaterialSourceBridge>)cls syncAfterMaterial:bg];
+}
+
 void C27GlassRefreshModules(id shell) {
     if (!NSThread.isMainThread || !shell || shell!=C27FiveLiveShell() || refreshing) return;
     id list=C27FiveObject(shell,sel_registerName("moduleViews"));
@@ -1171,6 +1181,9 @@ void C27GlassRefreshModules(id shell) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         C27GlassEnsureShellBackdrop(shell);
+        UIView *material = C27GlassIvar(shell, "_background");
+        C27SyncMaterialSource(material && material == c27BackdropVerifiedView &&
+            [C27BackdropRecipeName(material) isEqualToString:c27BackdropVerifiedTarget] ? material : nil);
         NSMutableSet<UIView *> *seen=[NSMutableSet set];
         NSMutableArray *modules=[list mutableCopy];
         id expanded=C27GlassIvar(shell,"_expandedModule");
@@ -1266,6 +1279,7 @@ void C27GlassEndPresentation(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (C27FiveIsPresented()) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
+        C27SyncMaterialSource(nil);
         for (C27GlassBinding *b in bindings.allObjects) C27GlassDetach(b);
         c27RecordingMenu=nil;
         for (C27GlassSuppression *s in suppressions.allObjects) [s restore];

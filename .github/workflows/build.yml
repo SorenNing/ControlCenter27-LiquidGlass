@@ -1,4 +1,4 @@
-name: Build ControlCenter27-LiquidGlass 2.1.9 (64e)
+name: Build ControlCenter27-LiquidGlass 2.1.10 (64e)
 on:
   workflow_dispatch:
 permissions:
@@ -134,9 +134,9 @@ jobs:
         run: python3 tools/verify_delivery.py
       - uses: actions/upload-artifact@v4
         with:
-          name: ControlCenter27-LiquidGlass-2.1.9-arm64e
+          name: ControlCenter27-LiquidGlass-2.1.10-arm64e
           path: |
-            dist/com.ning.ios27controlcenter_2.1.9_iphoneos-arm64e.deb
+            dist/com.ning.ios27controlcenter_2.1.10_iphoneos-arm64e.deb
             build/package-validation.json
             build/retained-seven-validation.json
             build/Glyphs27Out/glyphs27-report.json

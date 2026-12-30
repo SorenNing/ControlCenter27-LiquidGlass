@@ -122,6 +122,66 @@ final class LGBackboardUIBridge {
         cachedState == 3
     }
 
+    private weak var material: UIView?
+    private var tap: CALayer?
+    private var sharedName: String?
+
+    // Called inside the host's no-actions transaction, before binding modules.
+    func syncAfterMaterial(_ bg: UIView?) {
+        guard let bg = bg, let win = bg.window, let parent = bg.layer.superlayer,
+              !bg.isHidden, bg.alpha >= 0.999, !bg.bounds.isEmpty,
+              bg.layer.frame.contains(parent.bounds), !parent.bounds.isEmpty else {
+            if tap != nil {
+                tap?.removeFromSuperlayer()
+                tap = nil
+                material = nil
+                sharedName = nil
+                for glass in LGGlassSurface.allActiveSurfaces() { glass.bindMaterialGroup() }
+            }
+            return
+        }
+        if tap == nil {
+            let name = allocateGroupName() + ".afterMaterial"
+            guard let source = makeBackdropLayer(groupName: name),
+                  ["setCaptureOnly:", "captureOnly", "setGroupName:", "setGroupNamespace:"].allSatisfy({ source.responds(to: NSSelectorFromString($0)) }) else { return }
+            source.setValue(NSNumber(value: true), forKey: "captureOnly")
+            guard (source.value(forKey: "captureOnly") as? NSNumber)?.boolValue == true else { return }
+            source.filters = nil
+            source.isOpaque = false
+            tap = source
+            sharedName = name
+        }
+        guard let source = tap else { return }
+        material = bg
+        source.contentsScale = win.screen.scale
+        source.frame = parent.bounds
+        source.zPosition = bg.layer.zPosition
+        let siblings = parent.sublayers ?? []
+        guard let i = siblings.firstIndex(where: { $0 === bg.layer }) else {
+            syncAfterMaterial(nil)
+            return
+        }
+        if i + 1 >= siblings.count || siblings[i + 1] !== source {
+            parent.insertSublayer(source, above: bg.layer)
+        }
+        for glass in LGGlassSurface.allActiveSurfaces() { glass.bindMaterialGroup() }
+    }
+
+    func materialGroup(for glass: UIView) -> String? {
+        guard let bg = material, let win = bg.window, glass.window === win,
+              !bg.isHidden, bg.alpha >= 0.999, let source = tap,
+              let parent = bg.layer.superlayer, source.superlayer === parent,
+              let siblings = parent.sublayers,
+              let i = siblings.firstIndex(where: { $0 === bg.layer }),
+              i + 1 < siblings.count, siblings[i + 1] === source,
+              source.zPosition == bg.layer.zPosition, bg.layer.frame.contains(source.frame) else { return nil }
+        var branch = glass.layer
+        while let up = branch.superlayer, up !== parent { branch = up }
+        guard branch.superlayer === parent, branch.zPosition > source.zPosition ||
+            (branch.zPosition == source.zPosition && siblings.dropFirst(i + 2).contains(where: { $0 === branch })) else { return nil }
+        return sharedName
+    }
+
     func allocateGroupName() -> String {
         let id = nextLayerGroupID
         nextLayerGroupID &+= 1
@@ -327,6 +387,7 @@ final class LGGlassSurface: UIView {
         let route: LGSurfaceRoute?
         let backdropLayer: CALayer
         let groupName: String
+        var boundName: String? = nil
         var lastFilterName: String = ""
         var lastFrame: CGRect = .zero
         var lastRadius: CGFloat = -999
@@ -471,6 +532,7 @@ final class LGGlassSurface: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        bindMaterialGroup()
         if let scale = window?.screen.scale {
             metalLayer.contentsScale = scale
             if !bounds.isEmpty {
@@ -572,6 +634,19 @@ final class LGGlassSurface: UIView {
         isUsingNativeBackboard = false
     }
 
+    fileprivate func bindMaterialGroup() {
+        guard !nativeUnits.isEmpty else { return }
+        let group = LGBackboardUIBridge.shared.materialGroup(for: self)
+        for i in nativeUnits.indices {
+            let unit = nativeUnits[i]
+            let name = group ?? unit.groupName
+            guard name != (unit.boundName ?? unit.groupName),
+                  unit.backdropLayer.responds(to: NSSelectorFromString("setGroupName:")) else { continue }
+            unit.backdropLayer.setValue(name, forKey: "groupName")
+            nativeUnits[i].boundName = name
+        }
+    }
+
     private func ensureNativeUnitCount(_ count: Int) -> Bool {
         let bridge = LGBackboardUIBridge.shared
         while nativeUnits.count > count {
@@ -639,6 +714,7 @@ final class LGGlassSurface: UIView {
         let bb = LGBackboardUIBridge.shared
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        bindMaterialGroup()
         for i in 0..<targetShapes.count {
             let shape = targetShapes[i]
             let padded = shape.frame.insetBy(dx: -Self.nativeBackboardPadPt, dy: -Self.nativeBackboardPadPt)
